@@ -1,0 +1,126 @@
+[config]
+default_to_workspace = false
+skip_core_tasks = true
+
+[env]
+CARGO_TERM_COLOR = "always"
+
+# ---------------------------------------------------------------------------
+# CI: every job of .github/workflows/main.yml runs one of these tasks, so
+# `cargo make ci` locally is the same check, for the host it runs on:
+#   linux: fmt, clippy, tests, smoke test, static musl tests and binary
+#   macos, windows: tests and smoke test
+# ---------------------------------------------------------------------------
+
+[tasks.ci]
+description = "Run every CI job for this host (linux: gnu and musl)"
+dependencies = ["ci-fmt", "ci-clippy", "ci-test", "ci-smoke", "ci-test-musl"]
+
+[tasks.ci-fmt]
+description = "CI: rustfmt check"
+command = "cargo"
+args = ["fmt", "--all", "--", "--check"]
+
+[tasks.ci-clippy]
+description = "CI: clippy -D warnings, tests included"
+command = "cargo"
+args = ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"]
+
+[tasks.ci-test]
+description = "CI: the tests on the host target"
+command = "cargo"
+args = ["test", "--locked"]
+
+[tasks.ci-smoke]
+description = "CI: the release binary, offline: exit codes, stdout, completion, linkage"
+command = ".ci/bash/smoke.sh"
+
+[tasks.ci-smoke.windows]
+command = "pwsh"
+args = ["-NoProfile", "-File", ".ci/pwsh/smoke.ps1"]
+
+[tasks.ci-test-musl]
+description = "CI: the tests and a fully static binary on musl (linux only)"
+condition = { platforms = ["linux"] }
+command = ".ci/bash/test-musl.sh"
+
+# ---------------------------------------------------------------------------
+# Release
+# ---------------------------------------------------------------------------
+
+# `cargo make release 0.1.0`: bumps bpf_explorer to 0.1.0, prepends its section
+# to CHANGELOG.md (git-cliff, see cliff.toml), commits `chore(release):
+# v0.1.0`, tags v0.1.0, and pushes both once confirmed: the tag starts
+# .github/workflows/release.yml: the binaries, the GitHub release and
+# crates.io. A pre-release (0.2.0-rc.1) leaves CHANGELOG.md alone: its commits
+# go into the next release's section.
+[tasks.release]
+description = "Bump bpf_explorer, update CHANGELOG.md, commit, tag and push a release: cargo make release <version>"
+workspace = false
+script_runner = "bash"
+script = '''
+set -euo pipefail
+fail() { echo "error: $*" >&2; exit 1; }
+
+version="${CARGO_MAKE_TASK_ARGS:-}"
+version="${version#v}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+  || fail "usage: cargo make release <version>, e.g. 0.1.0 or 0.2.0-rc.1"
+tag="v$version"
+
+# from a clean main, the same as origin's
+command -v git-cliff > /dev/null || fail "git-cliff is missing: cargo install git-cliff"
+[ "$(git branch --show-current)" = main ] || fail "not on main"
+[ -z "$(git status --porcelain)" ] || fail "uncommitted changes: commit or stash them first"
+git fetch --quiet origin main --tags
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] \
+  || fail "main isn't origin/main: pull or push first"
+! git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null || fail "$tag exists already"
+
+# what crates.io would refuse, before anything is tagged: the release
+# workflow publishes the tag as is
+echo "checking the package for crates.io"
+cargo publish --dry-run --locked --quiet
+
+current=$(cargo metadata --no-deps --format-version 1 \
+  | jq -r '.packages[] | select(.name == "bpf_explorer") | .version')
+echo "bpf_explorer $current -> $version"
+
+# the first `version =` of the manifest is the package's
+perl -pi -e 'if (!$done && s/^version = ".*"/version = "'"$version"'"/) { $done = 1 }' \
+  Cargo.toml
+# the lockfile's entry for it, nothing else
+cargo update --workspace --offline --quiet
+files=(Cargo.toml Cargo.lock)
+case "$version" in
+  *-*) echo "a pre-release: CHANGELOG.md left as is" ;;
+  *)
+    # --prepend needs the file: the first release writes it, header included
+    if [ -f CHANGELOG.md ]; then
+      git cliff --unreleased --tag "$tag" --prepend CHANGELOG.md
+    else
+      git cliff --unreleased --tag "$tag" --output CHANGELOG.md
+    fi
+    files+=(CHANGELOG.md)
+    ;;
+esac
+
+git add "${files[@]}"
+git commit --quiet --message "chore(release): $tag"
+git tag --annotate "$tag" --message "$tag"
+echo
+git --no-pager show --stat --format='%h %s' HEAD
+echo
+
+read -r -p "push main and $tag to origin, starting the release? [y/N] " answer
+case "$answer" in
+  y | Y | yes)
+    git push --atomic origin main "$tag"
+    echo "pushed: follow it with gh run watch, or on GitHub's Actions tab"
+    ;;
+  *)
+    echo "not pushed. Later: git push --atomic origin main $tag"
+    echo "undo: git tag -d $tag && git reset --hard HEAD~1"
+    ;;
+esac
+'''

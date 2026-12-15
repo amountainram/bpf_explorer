@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # one PR for the compatible updates, one each for the breaking ones
+      cargo:
+        update-types: [minor, patch]
+    ignore:
+      # unstable API (unstable-dynamic): its minor is pinned on purpose, bump
+      # it by hand
+      - dependency-name: clap_complete
+        update-types: [version-update:semver-minor]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

@@ -1,8 +1,16 @@
 [package]
 name = "bpf_explorer"
-version = "0.1.0"
+version = "0.0.0"
 edition = "2024"
 description = "Documentation of BPF program types, read from the Linux sources, for humans."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/amountainram/bpf_explorer"
+readme = "README.md"
+keywords = ["bpf", "ebpf", "lsm", "linux", "kernel"]
+categories = ["command-line-utilities", "development-tools", "os::linux-apis"]
+# the crate is the CLI: the pictures and the Claude Code helpers stay on
+# GitHub, where the README links them
+include = ["/src", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE-*"]
 
 [dependencies]
 anstream = "1"
@@ -16,9 +24,9 @@ serde_json = "1"
 # no `#[instrument]`: no proc macro
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = [
-    "ansi",
-    "env-filter",
-    "fmt",
+	"ansi",
+	"env-filter",
+	"fmt",
 ] }
 # blocking, rustls: a few GETs per run need no async runtime
 ureq = "3"

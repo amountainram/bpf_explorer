@@ -1,0 +1,64 @@
+# git-cliff (https://git-cliff.org): the changelog from the conventional
+# commits, e.g. `git cliff --unreleased --tag v0.1.0 --prepend CHANGELOG.md`
+# before tagging, or `git cliff --latest --strip header` for the notes of the
+# latest release.
+
+[changelog]
+header = """
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+"""
+body = """
+{% if version %}\
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+## [Unreleased]
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}\
+{% if commit.breaking %}[**breaking**] {% endif %}\
+{{ commit.message | upper_first }}\
+{% endfor %}
+{% endfor %}\n
+"""
+# trims the template, and with it the blank line ending a release: the `\n`
+# above puts it back, so prepended releases stay apart
+trim = true
+footer = ""
+
+[git]
+conventional_commits = true
+# other commits are left out, not listed as "Other"
+filter_unconventional = true
+split_commits = false
+commit_parsers = [
+  # Dependabot's bumps: too many to list one by one
+  { message = "^chore\\(deps", skip = true },
+  # the version bump of `cargo make release`
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix", group = "<!-- 1 -->Bug fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^refactor", group = "<!-- 3 -->Refactoring" },
+  { message = "^doc", group = "<!-- 4 -->Documentation" },
+  { message = "^test", group = "<!-- 5 -->Tests" },
+  { message = "^ci", group = "<!-- 6 -->CI" },
+  { message = "^build", group = "<!-- 7 -->Build" },
+  { message = "^chore", group = "<!-- 8 -->Chores" },
+  { message = "^revert", group = "<!-- 9 -->Reverts" },
+  # conventional, but another type, e.g. `add:`
+  { message = ".*", group = "<!-- 99 -->Other" },
+]
+# the commit body marks a breaking change (`BREAKING CHANGE:`, or `!`)
+protect_breaking_commits = true
+filter_commits = false
+tag_pattern = "v[0-9].*"
+# pre-releases fold into the next release
+skip_tags = ""
+ignore_tags = "v.*-.*"
+topo_order = false
+sort_commits = "oldest"

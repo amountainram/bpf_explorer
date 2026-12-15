@@ -17,6 +17,17 @@ bpf_explorer graph execve --hook bprm_check            # is that hook on it? how
 Skills and agents for Claude Code that drive it, to pick the right hook for a
 task, are in [`helpers/`](#helpers-for-claude-code).
 
+## Install
+
+```sh
+cargo install bpf_explorer
+```
+
+or take a binary from the [releases](https://github.com/amountainram/bpf_explorer/releases):
+static Linux ones (x86_64, aarch64), Windows x86_64, macOS arm64, each with
+its `.sha256`. They are not signed: macOS quarantines a downloaded one
+(`xattr -d com.apple.quarantine bpf_explorer`), Windows SmartScreen warns.
+
 ![execve: the kernel path on the left, the BPF hooks it runs on the right](docs/img/execve.svg)
 
 ## Commands
@@ -205,7 +216,31 @@ build in this repository.
 
 ```sh
 cargo build --release
+cargo make ci          # what CI checks, for this machine: fmt, clippy, tests,
+                       # the binary offline, and on Linux static musl
 ```
 
 Rust 2024. Few dependencies: clap and clap_complete, anstream/anstyle,
 serde/serde_json, tracing, ureq (blocking, rustls) and dirs; no async runtime.
+
+CI ([`main.yml`](.github/workflows/main.yml)) runs the same `cargo make ci-*`
+tasks ([`Makefile.toml`](Makefile.toml), [`.ci/`](.ci)) on Linux, macOS and
+Windows. It never calls GitHub's API: the tests parse fixtures.
+
+## Release
+
+```sh
+cargo make release 0.1.0      # or 0.2.0-rc.1, a pre-release
+```
+
+From a clean `main` equal to `origin/main`: checks the package for crates.io,
+bumps `Cargo.toml`, writes the release's section of `CHANGELOG.md` from the
+[conventional commits](https://www.conventionalcommits.org) (git-cliff,
+[`cliff.toml`](cliff.toml)), commits, tags, and after a y/N pushes both. The
+tag runs [`release.yml`](.github/workflows/release.yml): the binaries, the
+GitHub release with the changelog's section as notes, then `cargo publish`
+with the `CARGO_REGISTRY_TOKEN` secret of the `crates-io` environment.
+
+## License
+
+Either of [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

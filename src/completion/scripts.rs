@@ -121,25 +121,23 @@ pub fn install(shell: Shell) -> Result<(PathBuf, String)> {
     let home = dirs::home_dir().ok_or(Error::NoHome)?;
     let (path, next) = match shell {
         Shell::Zsh => {
-            // the first $fpath dir of the user's: zsh loads what's there
+            // always ~/.zfunc, the usual dir of the user's own functions: the
+            // other dirs of $fpath belong to zsh, plugin managers or other
+            // tools (oh-my-zsh puts its plugins' first). $fpath only says
+            // whether zsh will find it there
+            let dir = home.join(".zfunc");
             let fpath = Command::new("zsh")
                 .args(["-ic", "print -rl -- $fpath"])
                 .output()
                 .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
                 .unwrap_or_default();
-            match zsh_dir(&fpath, &home) {
-                Some(dir) => (
-                    dir.join("_bpf_explorer"),
-                    "open a new shell (if it doesn't complete: `rm ~/.zcompdump*; exec zsh`)"
-                        .to_owned(),
-                ),
-                None => (
-                    home.join(".zfunc").join("_bpf_explorer"),
-                    "add `fpath=(~/.zfunc $fpath)` before `compinit` in ~/.zshrc, then open a \
-                     new shell"
-                        .to_owned(),
-                ),
-            }
+            let next = if in_fpath(&fpath, &dir) {
+                "open a new shell (if it doesn't complete: `rm ~/.zcompdump*; exec zsh`)"
+            } else {
+                "add `fpath=(~/.zfunc $fpath)` to ~/.zshrc, before `compinit` (or before \
+                 sourcing oh-my-zsh, which runs it), then open a new shell"
+            };
+            (dir.join("_bpf_explorer"), next.to_owned())
         }
         Shell::Bash => (
             dirs::data_dir()
@@ -160,12 +158,11 @@ pub fn install(shell: Shell) -> Result<(PathBuf, String)> {
     Ok((path, next))
 }
 
-/// The first dir of `fpath`, a dir a line, under `home`.
-fn zsh_dir(fpath: &str, home: &Path) -> Option<PathBuf> {
+/// Whether `dir` is one of `fpath`'s, a dir a line.
+fn in_fpath(fpath: &str, dir: &Path) -> bool {
     fpath
         .lines()
-        .map(PathBuf::from)
-        .find(|dir| dir.starts_with(home) && !dir.as_os_str().is_empty())
+        .any(|line| Path::new(line.trim_end_matches('/')) == dir)
 }
 
 #[cfg(test)]
@@ -173,10 +170,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installs_zsh_in_the_users_fpath() {
-        let home = Path::new("/home/me");
-        let fpath = "/usr/share/zsh/functions\n/home/me/.zfunc\n/home/me/other\n";
-        assert_eq!(zsh_dir(fpath, home), Some("/home/me/.zfunc".into()));
-        assert_eq!(zsh_dir("/usr/share/zsh/functions\n", home), None);
+    fn finds_zfunc_in_fpath() {
+        let zfunc = Path::new("/home/me/.zfunc");
+        // oh-my-zsh's plugins come first: still ~/.zfunc, never theirs
+        let fpath = "/home/me/.oh-my-zsh/custom/plugins/kubectx\n/usr/share/zsh/functions\n/home/me/.zfunc/\n";
+        assert!(in_fpath(fpath, zfunc));
+        assert!(!in_fpath(
+            "/home/me/.oh-my-zsh/custom/plugins/kubectx\n",
+            zfunc
+        ));
+        assert!(!in_fpath("/home/me/.zfunc2\n", zfunc));
     }
 }

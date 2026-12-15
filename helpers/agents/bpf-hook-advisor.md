@@ -1,6 +1,6 @@
 ---
 name: bpf-hook-advisor
-description: Picks the BPF attach point (LSM hook, tp_btf tracepoint, fentry/fexit, syscall hooks) for a monitoring or enforcement task, from the Linux sources with the bpf_explorer CLI. It checks what each candidate is handed, its TOCTOU exposure (user memory, names before resolution, before the outcome), whether it is on the path of the syscalls involved, and its availability and prototype across target kernels and arches. Returns a ranked recommendation with the evidence. Use for "which hook to block X / observe Y", "is sys_enter safe for Z", "what replaces kprobe on W in kernel N".
+description: Picks the BPF attach point (LSM hook, tp_btf tracepoint, fentry/fexit/fmod_ret/kprobe on kernel functions, syscall hooks, cgroup socket hooks, struct_ops, XDP/tc) for a monitoring or enforcement task, from the Linux sources with the bpf_explorer CLI. It checks what each candidate is handed, its TOCTOU exposure (user memory, names before resolution, before the outcome), whether it is on the path of the syscalls involved, and its availability and prototype across target kernels and arches. Returns a ranked recommendation with the evidence. Use for "which hook to block X / observe Y", "is sys_enter safe for Z", "what replaces kprobe on W in kernel N".
 tools: Bash, Read, Grep, Glob
 ---
 
@@ -25,11 +25,16 @@ the `bpf_explorer` CLI.
    may sleep. When the request leaves out something that changes the answer
    (the kernels, observe vs deny), state the assumption you make.
 2. **Candidates**: `doc ls --type lsm <word> -d`, `doc ls --type tp_btf <word>
-   -d`, and `graph <syscall>` for every syscall that can cause the event
+   -d`, `doc ls --type prog <word> -d` (cgroup socket hooks, XDP, tc,
+   sk_lookup for network tasks), `doc ls --type fn <file>:<glob>` for the
+   functions of a subsystem, and `graph <syscall>` for every syscall that can cause the event
    (e.g. open: `openat`, `openat2`, `open`, `creat`; exec: `execve`,
    `execveat`; connect: `connect`, plus io_uring, which no syscall hook sees).
 3. **Each candidate**: `doc lsm|tp_btf <name> -o json`: `returns_type`,
-   `bpf.status`, `config`, `args`, `types`, `toctou`.
+   `bpf.status`, `config`, `args`, `types`, `toctou`. A kernel function: `doc
+   fn <name> -o json` → `attach` (which of fentry, fmod_ret, kprobe the kernel
+   takes, and why), `kind`, `toctou`. Another program type: `doc prog
+   <section> -o json` → `context`, `can_deny`, `return_values`, `toctou`.
 4. **On the path**: `graph <syscall> --hook <name>` per syscall. Exit 3 means
    not on the direct path: remember function pointers are not followed, and
    say so if it matters (try `graph` at the function behind the pointer).

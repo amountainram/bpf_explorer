@@ -1,6 +1,6 @@
 ---
 name: bpf-attach-auditor
-description: Audits the attach points of existing BPF programs (SEC("lsm/..."), "tp_btf/...", "fentry/...", "ksyscall/...", "tp/..." in C, or the attach calls of Go/Rust/Python loaders) against the Linux sources with the bpf_explorer CLI. For each it checks that it exists and keeps its prototype on the target kernels and arches, whether it is TOCTOU-prone for the decision the program makes, and whether it is on the path of the syscalls the program means to cover. Reports findings with safer alternatives; never edits. Use for "audit the hooks of this BPF project", "will these programs load on 5.15 and arm64", "is our exec monitor evadable".
+description: Audits the attach points of existing BPF programs (SEC("lsm/..."), "tp_btf/...", "fentry/...", "fmod_ret/...", "kprobe/...", "ksyscall/...", "tp/...", "struct_ops/...", "cgroup/...", "xdp", "tc/..." in C, or the attach calls of Go/Rust/Python loaders) against the Linux sources with the bpf_explorer CLI. For each it checks that it exists and keeps its prototype on the target kernels and arches, whether it is TOCTOU-prone for the decision the program makes, and whether it is on the path of the syscalls the program means to cover. Reports findings with safer alternatives; never edits. Use for "audit the hooks of this BPF project", "will these programs load on 5.15 and arm64", "is our exec monitor evadable".
 tools: Bash, Read, Grep, Glob
 ---
 
@@ -34,14 +34,24 @@ edit files.
 ## Check each
 
 1. **Exists, same prototype**: `doc avail --type lsm|tp_btf <name> --refs
-   <targets>` (`--arches` for tracepoints). fentry/fexit/kprobe targets are
-   functions: `graph <function> --depth 1 --ref <ref>` finds them (exit 3: not
-   found). It locates the file by GitHub code search, which indexes master
-   only, then reads that file at the ref: a function that moved files since
-   is reported missing, so confirm a "missing" at an old ref by reading the
-   file there before calling it a finding. Note `kind: inline` (no fentry)
-   and `static` (may be inlined).
-2. **TOCTOU**: `doc lsm|tp_btf <name> -o json` → `toctou`. For syscall-level
+   <targets>` (`--arches` for tracepoints). fentry/fexit/fmod_ret/kprobe
+   targets are functions: `doc avail --type fn <name> --refs <targets>`, then
+   `doc fn <name> --ref <ref> -o json` → `attach`: whether that kind is
+   allowed there, and why (inline, `notrace`, `NOKPROBE_SYMBOL`, fmod_ret
+   without `ALLOW_ERROR_INJECTION`, the verifier's deny lists). A disallowed
+   section is a load failure: a finding. The file is found by GitHub code
+   search, which indexes master only, then read at the ref: a function that
+   moved files since shows "not defined in the files code search finds", so
+   confirm a "missing" at an old ref by reading the file there before calling
+   it a finding. Note `kind: static` (may be inlined: no fentry on kernels
+   where it was). `struct_ops/<op>` programs: `doc struct_ops <struct>.<op>
+   --ref <ref>` for the op's prototype, `doc avail --type struct_ops
+   <struct>` for since when it exists and which ops came or went. Other
+   sections (`xdp`, `tc/ingress`, `cgroup/connect4`, `sk_lookup`...): `doc
+   prog <section> --ref <ref>` confirms libbpf knows the name at that ref,
+   and the context the program reads; `doc avail --type prog <section>`.
+2. **TOCTOU**: `doc lsm|tp_btf|fn|struct_ops <name> -o json` → `toctou`
+   (`doc prog` → `toctou` for the other types). For syscall-level
    attach points (`sys_enter`, `tp/syscalls/*`, `ksyscall`, `fentry` on
    `__<abi>_sys_*`) and functions with `__user` parameters (`graph` shows
    `user_params`), any decision on pointed-to data is evadable: a finding.

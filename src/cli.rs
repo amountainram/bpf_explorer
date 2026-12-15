@@ -10,7 +10,7 @@ Exit codes:
   0  done
   1  error (cache, file, unexpected kernel source layout)
   2  invalid usage
-  3  not found (no such hook, kernel ref or file at that ref)
+  3  not found (no such hook, function, program type, kernel ref or file at that ref)
   4  GitHub unreachable, rate limited, a token needed or unexpected response";
 
 const ENV_HELP: &str = "\
@@ -249,24 +249,46 @@ pub enum DocCommand {
     #[command(name = "tp_btf", visible_alias = "tp-btf", after_help = TP_BTF_HELP)]
     TpBtf(TpBtfArgs),
 
-    /// Whether an LSM hook or tracepoint is there at each kernel ref (and
-    /// arch), its prototype and BPF status, and what changed between refs
+    /// A kernel function as an attach point: which of fentry, fexit,
+    /// fmod_ret, kprobe (and sleepable) the kernel takes there, and why
+    #[command(name = "fn", after_help = FN_HELP)]
+    Fn(FnArgs),
+
+    /// BPF_PROG_TYPE_STRUCT_OPS: a kernel ops struct BPF can implement
+    /// (tcp_congestion_ops, sched_ext_ops...), its ops and a program
+    #[command(name = "struct_ops", visible_alias = "struct-ops", after_help = STRUCT_OPS_HELP)]
+    StructOps(StructOpsArgs),
+
+    /// Any program type, by name (xdp, cgroup_sock_addr) or by a SEC() name
+    /// (cgroup/connect4): its context, sections, return values, where it runs
+    #[command(after_help = PROG_HELP)]
+    Prog(ProgArgs),
+
+    /// Whether an attach point is there at each kernel ref (and arch, for
+    /// tracepoints), its prototype and BPF status, and what changed between refs
     #[command(after_help = AVAIL_HELP)]
     Avail(AvailArgs),
 }
 
 const LIST_HELP: &str = "\
 Examples:
-  bpf_explorer doc ls                            # the program types
+  bpf_explorer doc ls                            # what can be listed
   bpf_explorer doc ls --type lsm                 # the LSM hooks
   bpf_explorer doc ls --type lsm 'inode_*xattr'
-  bpf_explorer doc ls --type tp_btf sched -d     # in their docs too";
+  bpf_explorer doc ls --type tp_btf sched -d     # in their docs too
+  bpf_explorer doc ls --type prog cgroup         # every program type of the ref
+  bpf_explorer doc ls --type struct_ops
+  bpf_explorer doc ls --type fn 'fs/xattr.c:vfs_*'  # the functions of a file
+  bpf_explorer doc ls --type fn fs/notify        # of a directory's .c files";
 
 const AVAIL_HELP: &str = "\
 Examples:
   bpf_explorer doc avail --type lsm file_open
   bpf_explorer doc avail --type lsm bpf_token_create --refs v6.6,v6.9,master
   bpf_explorer doc avail --type tp_btf kvm_exit --arches x86,arm64 -o json
+  bpf_explorer doc avail --type prog netfilter
+  bpf_explorer doc avail --type struct_ops sched_ext_ops
+  bpf_explorer doc avail --type fn vfs_unlink
 
 Tracepoints read every trace header of each ref: a GitHub token, and a while
 the first time; it is cached after.
@@ -289,7 +311,42 @@ Examples:
 
 To list the tracepoints: bpf_explorer doc ls --type tp_btf";
 
-/// A program type documented.
+const FN_HELP: &str = "\
+Examples:
+  bpf_explorer doc fn vfs_unlink
+  bpf_explorer doc fn security_file_open           # fmod_ret: security_* functions
+  bpf_explorer doc fn openat                       # a syscall: its SYSCALL_DEFINE
+
+What the kernel says of the function: inline (no symbol to attach to),
+notrace or noinstr (no ftrace: no fentry), ALLOW_ERROR_INJECTION (fmod_ret,
+sleepable fentry), NOKPROBE_SYMBOL (no kprobe), and the verifier's deny
+lists. A static function may still be inlined by the compiler: the BTF of
+the running kernel decides (bpftool btf dump file /sys/kernel/btf/vmlinux).
+
+Finding the function needs GitHub code search, so a token, and it searches
+master: at another ref, the file found there is read at that ref.";
+
+const STRUCT_OPS_HELP: &str = "\
+Examples:
+  bpf_explorer doc struct_ops tcp_congestion_ops
+  bpf_explorer doc struct_ops sched_ext_ops --ref v6.12
+
+To list them: bpf_explorer doc ls --type struct_ops";
+
+const PROG_HELP: &str = "\
+Examples:
+  bpf_explorer doc prog xdp
+  bpf_explorer doc prog cgroup/connect4            # the type of a SEC() name
+  bpf_explorer doc prog kprobe/vfs_unlink          # and where to read on its target
+  bpf_explorer doc prog BPF_PROG_TYPE_SK_LOOKUP --ref v6.1
+
+The program types come from include/linux/bpf_types.h, their SEC() names
+from libbpf's section_defs[] (tools/lib/bpf/libbpf.c), at the ref.
+
+To list them: bpf_explorer doc ls --type prog";
+
+/// What `doc` documents: the attach points of a program type, or the
+/// program types themselves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ProgType {
     /// BPF_PROG_TYPE_LSM: the LSM hooks
@@ -297,6 +354,44 @@ pub enum ProgType {
     /// BPF_PROG_TYPE_TRACING: the tracepoints, typed by BTF
     #[value(name = "tp_btf", alias = "tp-btf")]
     TpBtf,
+    /// fentry, fexit, fmod_ret, kprobe: kernel functions
+    #[value(name = "fn")]
+    Fn,
+    /// BPF_PROG_TYPE_STRUCT_OPS: the kernel ops structs BPF implements
+    #[value(name = "struct_ops", alias = "struct-ops")]
+    StructOps,
+    /// Every program type, and its SEC() names
+    Prog,
+}
+
+impl ProgType {
+    /// `LSM hook`
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Lsm => "LSM hook",
+            Self::TpBtf => "tracepoint",
+            Self::Fn => "kernel function",
+            Self::StructOps => "struct_ops type",
+            Self::Prog => "program type",
+        }
+    }
+
+    /// The `doc` subcommand, and the `--type` value.
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Lsm => "lsm",
+            Self::TpBtf => "tp_btf",
+            Self::Fn => "fn",
+            Self::StructOps => "struct_ops",
+            Self::Prog => "prog",
+        }
+    }
+
+    /// Whether the arch changes the answer: tracepoints are declared in
+    /// arch headers too.
+    pub fn per_arch(self) -> bool {
+        self == Self::TpBtf
+    }
 }
 
 #[derive(Debug, Args)]
@@ -314,7 +409,8 @@ pub const DEFAULT_REFS: &str = "v5.10,v5.15,v6.1,v6.6,v6.12,master";
 
 #[derive(Debug, Args)]
 pub struct AvailArgs {
-    /// The hook or tracepoint, e.g. file_open, sched_switch
+    /// The attach point: a hook (file_open), a tracepoint (sched_switch), a
+    /// function, a struct_ops type or a program type
     #[arg(value_name = "NAME")]
     pub name: String,
 
@@ -358,15 +454,56 @@ pub struct TpBtfArgs {
     pub name: String,
 }
 
+#[derive(Debug, Args)]
+pub struct FnArgs {
+    /// The function, e.g. vfs_unlink (also fentry/vfs_unlink), or a
+    /// syscall (openat, sys_openat)
+    #[arg(value_name = "FUNCTION", add = ArgValueCompleter::new(completers::syscalls))]
+    pub name: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StructOpsArgs {
+    /// The struct, e.g. tcp_congestion_ops (also struct tcp_congestion_ops),
+    /// or one of its ops: tcp_congestion_ops.ssthresh
+    #[arg(value_name = "STRUCT", add = ArgValueCompleter::new(completers::struct_ops))]
+    pub name: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ProgArgs {
+    /// The program type (xdp, BPF_PROG_TYPE_XDP) or a SEC() name
+    /// (cgroup/connect4, tc/ingress, kprobe/vfs_unlink)
+    #[arg(value_name = "TYPE|SECTION", add = ArgValueCompleter::new(completers::progs))]
+    pub name: String,
+}
+
+impl DocCommand {
+    /// The program type and name of `doc <type> <name>`.
+    pub fn target(&self) -> Option<(ProgType, &str)> {
+        Some(match self {
+            Self::Lsm(args) => (ProgType::Lsm, &args.name),
+            Self::TpBtf(args) => (ProgType::TpBtf, &args.name),
+            Self::Fn(args) => (ProgType::Fn, &args.name),
+            Self::StructOps(args) => (ProgType::StructOps, &args.name),
+            Self::Prog(args) => (ProgType::Prog, &args.name),
+            Self::List(_) | Self::Avail(_) => return None,
+        })
+    }
+}
+
 #[derive(Debug, Default, Args)]
 pub struct ListArgs {
     /// Only the names containing PATTERN (case-insensitive), or matching it
-    /// as a glob with * and ?, e.g. 'inode_*xattr'
+    /// as a glob with * and ?, e.g. 'inode_*xattr'. For --type fn: a file
+    /// or directory and a glob ('fs/xattr.c:vfs_*'), or a whole function
+    /// name GitHub code search finds
     #[arg(value_name = "PATTERN")]
     pub pattern: Option<String>,
 
     /// Match PATTERN against the documentation too (hooks: summary,
-    /// description, parameters; tracepoints: comment, system, header)
+    /// description, parameters; tracepoints: comment, system, header;
+    /// program types: summary, where they run)
     #[arg(short, long, requires = "pattern")]
     pub docs: bool,
 }
@@ -450,6 +587,22 @@ mod tests {
             DocCommand::Lsm(LsmArgs { name }) if name == "file_open"
         ));
         assert!(Cli::try_parse_from(["x", "doc", "lsm"]).is_err());
+        let doc = parse(&["x", "doc", "struct-ops", "tcp_congestion_ops"]);
+        assert_eq!(
+            doc.target(),
+            Some((ProgType::StructOps, "tcp_congestion_ops"))
+        );
+        assert_eq!(
+            parse(&["x", "doc", "fn", "do_unlinkat"]).target(),
+            Some((ProgType::Fn, "do_unlinkat"))
+        );
+        assert!(matches!(
+            parse(&["x", "doc", "ls", "--type", "prog"]),
+            DocCommand::List(DocListArgs {
+                ty: Some(ProgType::Prog),
+                ..
+            })
+        ));
         assert!(Cli::try_parse_from(["x", "doc", "ls", "-d"]).is_err());
     }
 }

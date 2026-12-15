@@ -17,6 +17,15 @@ judgement around it. Check every claim about a specific hook with the tool
 | `fmod_ret/<fn>` | the arguments | yes: return non-zero to skip the function and return that | only error-injectable functions (`ALLOW_ERROR_INJECTION`: every syscall wrapper) and `security_*` functions |
 | `ksyscall/<sys>`, `kretsyscall/<sys>` | the syscall's arguments (kprobe on the wrapper) | no (except `bpf_override_return` with `CONFIG_BPF_KPROBE_OVERRIDE`) | libbpf naming over a kprobe |
 | `tp_btf/sys_enter`, `sys_exit` | `struct pt_regs *` of every syscall, and its number or return value | no | fire for every syscall: filter early |
+| `kprobe/<fn>`, `kretprobe/<fn>` | `struct pt_regs *`: the arguments as registers, untyped | no (except `bpf_override_return` on error-injectable functions) | also on `static` functions not in BTF; not on `NOKPROBE_SYMBOL` or `noinstr` ones |
+| `cgroup/connect4`, `cgroup/sendmsg4`, `cgroup/bind4`, ... | `struct bpf_sock_addr`: the kernel copy of the address, per cgroup | yes: return 0 to deny with `-EPERM`, and may rewrite the address | attached to a cgroup; `recvmsg`, `getpeername`, `getsockname` must return 1; most run behind `sk_prot` pointers, so `graph` does not draw them |
+| `cgroup/setsockopt`, `cgroup/getsockopt`, `cgroup/sysctl`, `cgroup/dev` | the kernel copy of the option, sysctl value, device access | yes, and may rewrite the value | per cgroup; `graph setsockopt` shows `cgroup/setsockopt` |
+| `xdp`, `tc/ingress`, `tc/egress` | the packet | yes: drop or redirect | no process context: a packet is not a decision about a task |
+| `struct_ops/<op>` | the op's arguments | the op's return value is the kernel's | implements a kernel ops struct (`tcp_congestion_ops`, `sched_ext_ops`): `doc struct_ops` |
+
+`doc fn <function>` says which of `fentry`, `fexit`, `fmod_ret`, their
+sleepable forms and `kprobe` the kernel takes on a function, and why;
+`doc prog <section>` documents any program type by its `SEC()` name.
 
 The syscall-level points (`sys_enter`, `tp/syscalls/*`, `ksyscall`, `fentry`/
 `fmod_ret` on `__<abi>_sys_<name>`) are what `graph <syscall>` draws on the

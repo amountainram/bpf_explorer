@@ -7,29 +7,7 @@ use std::{fmt, io, path::PathBuf};
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// What a name was looked for among.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Lsm,
-    TpBtf,
-}
-
-impl Kind {
-    /// `LSM hook`
-    fn noun(self) -> &'static str {
-        match self {
-            Self::Lsm => "LSM hook",
-            Self::TpBtf => "tracepoint",
-        }
-    }
-
-    /// The `doc` subcommand.
-    fn command(self) -> &'static str {
-        match self {
-            Self::Lsm => "lsm",
-            Self::TpBtf => "tp_btf",
-        }
-    }
-}
+pub use crate::cli::ProgType as Kind;
 
 #[derive(Debug)]
 pub enum Error {
@@ -148,6 +126,15 @@ impl Error {
             } else {
                 format!("did you mean {}?", suggestions.join(", "))
             }),
+            Self::NoMatch { kind: Kind::Fn, .. } => Some(
+                "code search matches whole names (`vfs_getxattr`), not their parts: give a file \
+                 or directory, and a glob after `:` (`fs/xattr.c:vfs_*`, `fs/xattr.c`)"
+                    .to_owned(),
+            ),
+            Self::NoMatch {
+                kind: Kind::StructOps,
+                ..
+            } => None,
             Self::NoMatch { docs: false, .. } => {
                 Some("add --docs to search the documentation too".to_owned())
             }

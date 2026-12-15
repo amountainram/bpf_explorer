@@ -202,7 +202,16 @@ mod tests {
         }
         assert_eq!(
             values("bpf_explorer doc "),
-            ["list", "lsm", "tp_btf", "avail", "help"]
+            [
+                "list",
+                "lsm",
+                "tp_btf",
+                "fn",
+                "struct_ops",
+                "prog",
+                "avail",
+                "help"
+            ]
         );
         assert_eq!(values("bpf_explorer doc l"), ["list", "lsm"]);
         assert!(
@@ -213,7 +222,10 @@ mod tests {
 
     #[test]
     fn completes_flags_and_their_values() {
-        assert_eq!(values("bpf_explorer doc ls --type "), ["lsm", "tp_btf"]);
+        assert_eq!(
+            values("bpf_explorer doc ls --type "),
+            ["lsm", "tp_btf", "fn", "struct_ops", "prog"]
+        );
         assert_eq!(values("bpf_explorer doc ls --type=t"), ["--type=tp_btf"]);
         assert!(values("bpf_explorer doc ls --t").contains(&"--type".to_owned()));
         assert_eq!(

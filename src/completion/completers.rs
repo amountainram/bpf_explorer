@@ -73,6 +73,24 @@ pub fn syscalls(current: &OsStr) -> Vec<CompletionCandidate> {
     candidates(found, current)
 }
 
+/// The struct_ops types, with their summaries.
+pub fn struct_ops(current: &OsStr) -> Vec<CompletionCandidate> {
+    let found = cached(
+        "struct_ops types",
+        "doc ls --type struct_ops",
+        |source, _| commands::struct_ops_names(source),
+    );
+    candidates(found, current)
+}
+
+/// The program types, and the SEC() names, with what they are.
+pub fn progs(current: &OsStr) -> Vec<CompletionCandidate> {
+    let found = cached("program types", "doc ls --type prog", |source, _| {
+        commands::prog_names(source)
+    });
+    candidates(found, current)
+}
+
 /// The refs cached, the last used first, and master.
 pub fn refs(current: &OsStr) -> Vec<CompletionCandidate> {
     let mut found: Names = github::cached_refs()

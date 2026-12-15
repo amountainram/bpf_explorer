@@ -64,6 +64,7 @@ try {
     Expect 0 data @('doc', 'ls')
     Expect 0 data @('doc', 'ls', '-o', 'json')
     Has '"name": "lsm"' 'doc ls -o json: no lsm type'
+    Has '"name": "struct_ops"' 'doc ls -o json: no struct_ops type'
     Expect 0 data @('-q', 'doc', 'ls', 'lsm', '-o', 'markdown')
     Close-Group
 
@@ -71,6 +72,8 @@ try {
     Expect 2 empty @('doc', 'lsm')
     Expect 2 empty @('-o', 'svg', 'doc', 'ls')
     Expect 2 empty @('doc', 'ls', '-d')
+    Expect 2 empty @('doc', 'struct_ops')
+    Expect 2 empty @('doc', 'ls', '--type', 'fn')
     Expect 2 empty @('completions', 'script', 'fish')
     Close-Group
 
@@ -84,6 +87,8 @@ try {
     # nothing cached: a message, no GitHub
     Expect 0 data @('completions', 'complete', '--index', '3', '--', 'bpf_explorer', 'doc', 'lsm', '')
     Has '^#no LSM hooks cached' 'doc lsm <TAB>: no message'
+    Expect 0 data @('completions', 'complete', '--index', '3', '--', 'bpf_explorer', 'doc', 'prog', '')
+    Has '^#no program types cached' 'doc prog <TAB>: no message'
     Close-Group
 
     Open-Group 'linkage'

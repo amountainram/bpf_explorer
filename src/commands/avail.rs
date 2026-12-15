@@ -1,12 +1,12 @@
-//! `doc avail`: whether an LSM hook or a tracepoint is there, and how it is
-//! declared, at each of a set of kernel refs (and arches, for tracepoints).
+//! `doc avail`: whether an attach point is there, and how it is declared,
+//! at each of a set of kernel refs (and arches, for tracepoints). Each kind's
+//! module fills in its row.
 
-use super::{Lsm, hook_name, tp_btf};
+use super::{func, lsm, prog, struct_ops, tp_btf};
 use crate::{
     cli::{AvailArgs, ProgType},
     error::{Error, Result},
     github::Source,
-    kernel::lsm,
     model::*,
     output::{self, Output},
 };
@@ -15,81 +15,20 @@ use crate::{
 fn row(source: &Source, ty: ProgType, name: &str, arch: &str, output: &Output) -> Result<AvailRow> {
     let mut row = AvailRow {
         git_ref: source.git_ref().to_owned(),
-        arch: (ty == ProgType::TpBtf).then(|| arch.to_owned()),
+        arch: ty.per_arch().then(|| arch.to_owned()),
         available: false,
         bpf: None,
         prototype: None,
         defined: None,
         note: None,
+        members: Vec::new(),
     };
     match ty {
-        ProgType::Lsm => {
-            let lsm = match Lsm::load(source) {
-                Ok(lsm) => lsm,
-                Err(Error::FileNotFound { .. }) => {
-                    row.note = Some("no BPF LSM: lsm_hook_defs.h came in v5.7".to_owned());
-                    return Ok(row);
-                }
-                Err(err) => return Err(err),
-            };
-            let wanted = hook_name(name);
-            if let Some(hook) = lsm.hooks.iter().find(|hook| hook.name == wanted) {
-                row.available = true;
-                row.bpf = Some(lsm.status(&hook.name).as_str().to_owned());
-                row.prototype = Some(hook.prototype());
-                row.defined = Some(Location {
-                    path: lsm::DEFS.to_owned(),
-                    line: hook.line,
-                    url: source.blob_url(lsm::DEFS, Some(hook.line)),
-                });
-                if !hook.config.is_empty() {
-                    row.note = Some(hook.config.join(" && "));
-                }
-            }
-        }
-        ProgType::TpBtf => {
-            let tps = match tp_btf::Tracepoints::load(source, arch, output) {
-                Ok(tps) => tps,
-                Err(Error::UnknownArch { .. }) => {
-                    row.note = Some(format!("no arch/{arch}/ at this ref"));
-                    return Ok(row);
-                }
-                Err(err) => return Err(err),
-            };
-            let wanted = tp_btf::wanted_names(name);
-            let found = wanted
-                .iter()
-                .find_map(|w| tps.list.iter().find(|tp| tp.name == *w));
-            if let Some(tp) = found {
-                row.available = true;
-                row.bpf = Some(
-                    if tp.faultable {
-                        "tp_btf.s (faultable)"
-                    } else {
-                        "tp_btf"
-                    }
-                    .to_owned(),
-                );
-                row.prototype = Some(format!(
-                    "void trace_{}({})",
-                    tp.name,
-                    crate::kernel::c::arg_list(&tp.args)
-                ));
-                row.defined = Some(Location {
-                    path: tp.path.clone(),
-                    line: tp.line,
-                    url: source.blob_url(&tp.path, Some(tp.line)),
-                });
-                let mut notes = Vec::new();
-                if let (Some(system), true) = (&tp.system, tp.event) {
-                    notes.push(format!("tp/{system}/{}", tp.name));
-                }
-                if !tp.config.is_empty() {
-                    notes.push(tp.config.join(" && "));
-                }
-                row.note = (!notes.is_empty()).then(|| notes.join("; "));
-            }
-        }
+        ProgType::Lsm => lsm::avail_row(source, name, &mut row)?,
+        ProgType::TpBtf => tp_btf::avail_row(source, name, arch, output, &mut row)?,
+        ProgType::Fn => func::avail_row(source, name, arch, output, &mut row)?,
+        ProgType::StructOps => struct_ops::avail_row(source, name, arch, output, &mut row)?,
+        ProgType::Prog => prog::avail_row(source, name, &mut row)?,
     }
     Ok(row)
 }
@@ -114,6 +53,31 @@ fn changes(rows: &[AvailRow]) -> Vec<String> {
             match (before.available, after.available) {
                 (false, true) => changes.push(format!("{span}: added")),
                 (true, false) => changes.push(format!("{span}: removed")),
+                (true, true) if before.members != after.members => {
+                    let added: Vec<&str> = after
+                        .members
+                        .iter()
+                        .filter(|m| !before.members.contains(m))
+                        .map(String::as_str)
+                        .collect();
+                    let removed: Vec<&str> = before
+                        .members
+                        .iter()
+                        .filter(|m| !after.members.contains(m))
+                        .map(String::as_str)
+                        .collect();
+                    let mut what = Vec::new();
+                    if !added.is_empty() {
+                        what.push(format!("added {}", added.join(", ")));
+                    }
+                    if !removed.is_empty() {
+                        what.push(format!("removed {}", removed.join(", ")));
+                    }
+                    if what.is_empty() {
+                        what.push("reordered".to_owned());
+                    }
+                    changes.push(format!("{span}: {}", what.join("; ")));
+                }
                 (true, true) if before.prototype != after.prototype => changes.push(format!(
                     "{span}: {} became {}",
                     before.prototype.as_deref().unwrap_or("?"),
@@ -138,10 +102,11 @@ pub fn avail(
     source: impl Fn(&str) -> Source,
     output: &Output,
 ) -> Result<Availability> {
-    let arches: Vec<String> = match (&args.arches, args.ty) {
-        (_, ProgType::Lsm) => vec![arch.to_owned()],
-        (Some(arches), _) => arches.iter().map(|a| crate::cli::kernel_arch(a)).collect(),
-        (None, _) => vec![arch.to_owned()],
+    let arches: Vec<String> = match &args.arches {
+        Some(arches) if args.ty.per_arch() => {
+            arches.iter().map(|a| crate::cli::kernel_arch(a)).collect()
+        }
+        _ => vec![arch.to_owned()],
     };
     let mut rows = Vec::new();
     for git_ref in &args.refs {
@@ -155,9 +120,10 @@ pub fn avail(
                         output::style::LABEL,
                         format_args!(
                             "checking {git_ref}{}",
-                            match args.ty {
-                                ProgType::Lsm => String::new(),
-                                ProgType::TpBtf => format!(" on {arch}"),
+                            if args.ty.per_arch() {
+                                format!(" on {arch}")
+                            } else {
+                                String::new()
                             }
                         )
                     )
@@ -168,12 +134,13 @@ pub fn avail(
                 Err(Error::RefNotFound(_)) => {
                     rows.push(AvailRow {
                         git_ref: git_ref.clone(),
-                        arch: (args.ty == ProgType::TpBtf).then(|| arch.clone()),
+                        arch: args.ty.per_arch().then(|| arch.clone()),
                         available: false,
                         bpf: None,
                         prototype: None,
                         defined: None,
                         note: Some("no such ref in torvalds/linux".to_owned()),
+                        members: Vec::new(),
                     });
                     break;
                 }
@@ -183,10 +150,7 @@ pub fn avail(
     }
     Ok(Availability {
         name: args.name.clone(),
-        kind: match args.ty {
-            ProgType::Lsm => "lsm",
-            ProgType::TpBtf => "tp_btf",
-        },
+        kind: args.ty.command(),
         changes: changes(&rows),
         rows,
     })
@@ -205,7 +169,20 @@ mod tests {
             prototype: prototype.map(str::to_owned),
             defined: None,
             note: None,
+            members: Vec::new(),
         }
+    }
+
+    #[test]
+    fn members_changed() {
+        let mut before = row("v6.12", Some("struct s: 2 ops"));
+        before.members = vec!["a".to_owned(), "b".to_owned()];
+        let mut after = row("master", Some("struct s: 2 ops"));
+        after.members = vec!["a".to_owned(), "c".to_owned()];
+        assert_eq!(
+            changes(&[before, after]),
+            ["v6.12 → master: added c; removed b"]
+        );
     }
 
     #[test]

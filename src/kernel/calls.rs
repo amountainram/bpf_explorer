@@ -21,7 +21,44 @@ pub struct FnDef {
     pub stub: bool,
     /// The parameters typed `__user`: pointers to user memory.
     pub user_params: Vec<String>,
+    /// What the definition says of itself, before its name: `notrace`,
+    /// `noinstr`, `__init`, `asmlinkage`...
+    pub attributes: Vec<String>,
+    /// The definition up to its body, comments dropped, on one line:
+    /// `static int may_open(struct mnt_idmap *idmap, ...)`.
+    pub header: String,
 }
+
+/// The words before a function's name that say how it is built or where it
+/// may be traced: not its return type.
+const ATTRIBUTES: [&str; 26] = [
+    "static",
+    "inline",
+    "__always_inline",
+    "noinline",
+    "notrace",
+    "noinstr",
+    "__init",
+    "__exit",
+    "__kprobes",
+    "__weak",
+    "__cold",
+    "__noreturn",
+    "asmlinkage",
+    "__bpf_kfunc",
+    "__visible",
+    "__sched",
+    "__latent_entropy",
+    "__no_kcsan",
+    "__no_sanitize_address",
+    "__flatten",
+    "__irq_entry",
+    "__softirq_entry",
+    "__cpuidle",
+    "__ref",
+    "__meminit",
+    "__attribute_const__",
+];
 
 /// A call in a function body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,6 +275,15 @@ pub fn definitions(source: &str) -> Vec<FnDef> {
                         .map(|j| bytes[j] as char)
                         .collect();
                     let has = |word: &str| words.split(|c: char| !is_ident(c)).any(|w| w == word);
+                    let attributes = words
+                        .split(|c: char| !is_ident(c))
+                        .filter(|word| ATTRIBUTES.contains(word))
+                        .map(str::to_owned)
+                        .collect();
+                    let header: String = (k..brace)
+                        .filter(|&j| mask[j])
+                        .map(|j| bytes[j] as char)
+                        .collect();
                     let line = line_of(start);
                     found.push(FnDef {
                         name,
@@ -247,6 +293,8 @@ pub fn definitions(source: &str) -> Vec<FnDef> {
                         is_inline: has("inline") || has("__always_inline"),
                         stub: stub_lines.get(line - 1).copied().unwrap_or(false),
                         user_params,
+                        attributes,
+                        header: c::squash(&header),
                     });
                 }
             }
@@ -475,6 +523,18 @@ static inline int security_file_open(struct file *file)
         assert_eq!(defs[0].line, 6);
         assert!(!defs[1].is_static);
         assert!(defs[3].is_inline && defs[3].stub);
+        assert_eq!(
+            defs[0].header,
+            "static int may_open(struct mnt_idmap *idmap, const struct path *path, int acc_mode, \
+             int flag)"
+        );
+        assert_eq!(defs[0].attributes, ["static"]);
+        assert_eq!(defs[3].attributes, ["static", "inline"]);
+        assert!(
+            defs[1]
+                .header
+                .starts_with("SYSCALL_DEFINE4(openat, int, dfd,")
+        );
         let body = &SOURCE[defs[1].body.clone()];
         assert_eq!(
             body.trim(),

@@ -7,6 +7,10 @@ pub const LSM_DOCS: &str = "https://docs.ebpf.io/linux/program-type/BPF_PROG_TYP
 pub const LSM_KERNEL_DOCS: &str = "https://docs.kernel.org/bpf/prog_lsm.html";
 pub const TRACING_DOCS: &str = "https://docs.ebpf.io/linux/program-type/BPF_PROG_TYPE_TRACING/";
 pub const TRACEPOINTS_KERNEL_DOCS: &str = "https://docs.kernel.org/trace/tracepoints.html";
+pub const STRUCT_OPS_DOCS: &str =
+    "https://docs.ebpf.io/linux/program-type/BPF_PROG_TYPE_STRUCT_OPS/";
+pub const PROGRAM_TYPES_DOCS: &str = "https://docs.ebpf.io/linux/program-type/";
+pub const KERNEL_BPF_DOCS: &str = "https://docs.kernel.org/bpf/";
 
 /// `doc list`
 #[derive(Debug, Serialize)]
@@ -236,6 +240,9 @@ pub struct AvailRow {
     pub defined: Option<Location>,
     /// The config it needs, its tracefs event, or why it is not there.
     pub note: Option<String>,
+    /// struct_ops: the ops of the struct.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
 }
 
 /// Whether what a program reads at the hook is what the kernel acts on.
@@ -340,4 +347,198 @@ pub struct GraphStats {
     /// Whether --max-functions stopped the search.
     pub truncated: bool,
     pub max_depth: usize,
+}
+
+/// `doc ls --type <type>`: the attach points of one program type.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Listing {
+    Lsm(HookList),
+    TpBtf(TracepointList),
+    Fn(FunctionList),
+    StructOps(StructOpsList),
+    Prog(ProgList),
+}
+
+/// `doc <type> <name>`: one attach point documented.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Described {
+    Lsm(Box<HookDoc>),
+    TpBtf(Box<TracepointDoc>),
+    Fn(Box<FunctionDoc>),
+    StructOps(Box<StructOpsDoc>),
+    Prog(Box<ProgDoc>),
+}
+
+/// `doc ls --type fn PATTERN`: the functions found for a pattern.
+#[derive(Debug, Serialize)]
+pub struct FunctionList {
+    pub git_ref: String,
+    pub pattern: String,
+    /// The files GitHub code search found the pattern in, and read.
+    pub files: usize,
+    pub functions: Vec<FunctionEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FunctionEntry {
+    pub name: String,
+    /// `function`, `static`, `inline`, `syscall`
+    pub kind: &'static str,
+    pub defined: Location,
+    /// The attach points it takes: `fentry`, `fmod_ret`, `kprobe`...
+    pub attach: Vec<String>,
+}
+
+/// `doc fn <function>`: a kernel function as an attach point.
+#[derive(Debug, Serialize)]
+pub struct FunctionDoc {
+    pub name: String,
+    pub git_ref: String,
+    pub arch: String,
+    /// The definition up to its body.
+    pub prototype: String,
+    /// `function`, `static` (may be inlined), `inline`, `syscall`
+    pub kind: &'static str,
+    /// `notrace`, `noinstr`, `__init`...
+    pub attributes: Vec<String>,
+    pub defined: Location,
+    /// The comment above the definition: its kernel-doc, if any.
+    pub comment: Option<String>,
+    pub args: Vec<ArgDoc>,
+    /// `ALLOW_ERROR_INJECTION(name, TYPE)`: the type, if it is there.
+    pub error_injection: Option<String>,
+    /// Each attach point, and whether the kernel takes it.
+    pub attach: Vec<AttachPoint>,
+    pub toctou: Toctou,
+    pub types: Vec<TypeDoc>,
+    pub references: Vec<Link>,
+}
+
+/// A `SEC()` of a function, and why it is or is not allowed.
+#[derive(Debug, Serialize)]
+pub struct AttachPoint {
+    pub section: String,
+    pub allowed: bool,
+    /// Why: what allows or forbids it.
+    pub why: String,
+}
+
+/// `doc ls --type struct_ops`
+#[derive(Debug, Serialize)]
+pub struct StructOpsList {
+    pub git_ref: String,
+    pub pattern: Option<String>,
+    pub total: usize,
+    pub types: Vec<StructOpsEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StructOpsEntry {
+    /// `tcp_congestion_ops`
+    pub name: String,
+    /// How many ops a program can fill in, `None` if the struct was not found.
+    pub ops: Option<usize>,
+    pub registered: Location,
+    pub summary: Option<String>,
+}
+
+/// `doc struct_ops <type>`
+#[derive(Debug, Serialize)]
+pub struct StructOpsDoc {
+    pub name: String,
+    pub git_ref: String,
+    /// The `.name` of its `struct bpf_struct_ops`.
+    pub ops_name: Option<String>,
+    /// Where it is registered (`register_bpf_struct_ops`).
+    pub registered: Location,
+    pub defined: Option<Location>,
+    /// The comment above the struct.
+    pub comment: Option<String>,
+    /// The function pointers: what BPF programs implement.
+    pub ops: Vec<OpDoc>,
+    /// The other members: data the struct_ops map fills in.
+    pub fields: Vec<FieldDoc>,
+    pub program: Option<String>,
+    pub toctou: Toctou,
+    pub references: Vec<Link>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpDoc {
+    pub name: String,
+    pub prototype: String,
+    pub comment: Option<String>,
+    pub section: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FieldDoc {
+    pub declaration: String,
+    pub comment: Option<String>,
+}
+
+/// `doc ls --type prog`: the program types of a ref.
+#[derive(Debug, Serialize)]
+pub struct ProgList {
+    pub git_ref: String,
+    pub pattern: Option<String>,
+    pub total: usize,
+    pub types: Vec<ProgEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProgEntry {
+    /// `xdp`, `cgroup_sock_addr`
+    pub name: String,
+    pub program_type: String,
+    /// What a program gets: `struct xdp_md`.
+    pub context: String,
+    /// The `SEC()` names libbpf takes for it.
+    pub sections: Vec<String>,
+    pub summary: Option<&'static str>,
+}
+
+/// `doc prog <type|section>`: a program type.
+#[derive(Debug, Serialize)]
+pub struct ProgDoc {
+    pub name: String,
+    pub git_ref: String,
+    pub program_type: String,
+    /// What a program gets: `struct xdp_md`.
+    pub context: String,
+    /// What the kernel passes behind it: `struct xdp_buff`.
+    pub kernel_context: String,
+    pub config: Option<String>,
+    pub defined: Location,
+    pub summary: Option<&'static str>,
+    /// Where the kernel runs it.
+    pub runs: Option<&'static str>,
+    /// The section asked for, if a section was.
+    pub section: Option<String>,
+    pub sections: Vec<SectionDoc>,
+    pub return_values: Option<&'static str>,
+    /// The values of its return enum (`XDP_PASS`...), from the uapi header.
+    pub return_codes: Vec<String>,
+    /// A program can deny the operation or drop the packet.
+    pub can_deny: Option<bool>,
+    pub toctou: Option<&'static str>,
+    /// The `doc` command documenting its attach points: `doc lsm`.
+    pub attach_points: Option<String>,
+    pub types: Vec<TypeDoc>,
+    pub references: Vec<Link>,
+}
+
+/// A `SEC()` name of libbpf.
+#[derive(Debug, Serialize)]
+pub struct SectionDoc {
+    /// `cgroup/connect4`, `kprobe/<target>`
+    pub section: String,
+    pub attach_type: Option<String>,
+    pub sleepable: bool,
+    /// libbpf's flags: `SEC_ATTACHABLE`, `SEC_ATTACH_BTF`...
+    pub flags: Vec<String>,
+    pub note: Option<String>,
+    pub defined: Location,
 }

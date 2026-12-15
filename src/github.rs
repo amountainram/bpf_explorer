@@ -329,7 +329,7 @@ impl Source {
         for (i, path) in paths.iter().enumerate() {
             let cached = self.cache.as_ref().map(|dir| dir.join(path));
             if let Some(file) = cached.as_deref().filter(|file| self.usable(file))
-                && let Some(text) = read_cache(file)
+                && let Some(text) = read_source(file)
             {
                 texts[i] = Some(Some(text));
             } else if cached
@@ -410,7 +410,7 @@ impl Source {
         for (i, path) in paths.iter().enumerate() {
             let expression = format!("{}:{path}", self.git_ref);
             query.push_str(&format!(
-                " f{i}: object(expression: {}) {{ ... on Blob {{ text }} }}",
+                " f{i}: object(expression: {}) {{ ... on Blob {{ text isTruncated }} }}",
                 serde_json::Value::String(expression)
             ));
         }
@@ -475,13 +475,20 @@ impl Source {
             tracing::debug!(%message, "graphql errors");
         }
         let repository = &json["data"]["repository"];
-        Ok((0..paths.len())
+        (0..paths.len())
             .map(|i| {
-                repository[format!("f{i}")]["text"]
-                    .as_str()
-                    .map(str::to_owned)
+                let blob = &repository[format!("f{i}")];
+                match blob["text"].as_str() {
+                    // GraphQL cuts a blob's text at 512000 bytes (verifier.c,
+                    // libbpf.c...): the REST API serves it whole
+                    Some(_) if blob["isTruncated"].as_bool() == Some(true) => {
+                        tracing::debug!(path = paths[i], "truncated by GraphQL: fetched whole");
+                        self.request(paths[i], None, None, None)
+                    }
+                    text => Ok(text.map(str::to_owned)),
+                }
             })
-            .collect())
+            .collect()
     }
 
     pub fn git_ref(&self) -> &str {
@@ -556,7 +563,7 @@ impl Source {
 
         let usable = |file: &Path| self.usable(file);
         if let Some(file) = cached.as_deref().filter(|file| usable(file))
-            && let Some(text) = read_cache(file)
+            && let Some(text) = read_source(file)
         {
             tracing::debug!(path, "cache hit");
             return Ok(Some(text));
@@ -992,6 +999,15 @@ fn human_duration(duration: Duration) -> String {
 
 fn read_cache(file: &Path) -> Option<String> {
     fs::read_to_string(file).ok()
+}
+
+/// How many bytes of a blob GraphQL returns at most: a cached file of
+/// exactly this size was cut by it, before `isTruncated` was asked.
+const GRAPHQL_TEXT_LIMIT: usize = 512_000;
+
+/// A cached kernel source file, unless it is a truncated one.
+fn read_source(file: &Path) -> Option<String> {
+    read_cache(file).filter(|text| text.len() != GRAPHQL_TEXT_LIMIT)
 }
 
 /// Writes `text` to `file` atomically. A cache that cannot be written is

@@ -1,6 +1,6 @@
 ---
 name: bpf-explorer
-description: Answer questions about Linux BPF attach points (LSM hooks, BTF tracepoints, syscall entry/exit, fentry/fexit) from the kernel sources with the bpf_explorer CLI. It browses hooks and tracepoints and reads their docs, arguments and types. It checks whether a hook or tracepoint exists, and with which prototype, across kernel versions and arches. It shows whether, and through which calls, a hook fires on a syscall's path. It picks the best hook for a monitoring or enforcement task, telling TOCTOU-prone hooks (user memory, names before resolution) from safe ones. Use for "which LSM hook for X", "is tracepoint Y on 5.15/arm64", "does openat reach file_open", "is sys_enter TOCTOU-safe", "best hook to block/observe Z".
+description: Answer questions about Linux BPF program types and attach points (LSM hooks, BTF tracepoints, syscall entry/exit, fentry/fexit/fmod_ret/kprobe on kernel functions, struct_ops, cgroup hooks, XDP/tc and every other program type) from the kernel sources with the bpf_explorer CLI. It browses hooks, tracepoints, functions, struct_ops and program types, and reads their docs, arguments, contexts, SEC() names and types. It checks whether one exists, and with which prototype, across kernel versions and arches. It shows whether, and through which calls, a hook fires on a syscall's path. It picks the best hook for a monitoring or enforcement task, telling TOCTOU-prone hooks (user memory, names before resolution) from safe ones. Use for "which LSM hook for X", "is tracepoint Y on 5.15/arm64", "does openat reach file_open", "is sys_enter TOCTOU-safe", "can I fentry/fmod_ret function F", "what does SEC(cgroup/connect4) get", "ops of sched_ext_ops", "best hook to block/observe Z".
 ---
 
 # bpf_explorer
@@ -36,6 +36,12 @@ bpf_explorer -q doc ls --type lsm 'inode_*xattr'        # LSM hooks matching a g
 bpf_explorer -q doc ls --type tp_btf sched -d           # match the docs too (-d)
 bpf_explorer -q doc lsm file_open -o json               # one hook: prototype, docs, BPF, TOCTOU, types
 bpf_explorer -q doc tp_btf sched_switch -o json         # one tracepoint: args, record, format, TOCTOU
+bpf_explorer -q doc ls --type prog cgroup               # program types, their SEC() names
+bpf_explorer -q doc prog cgroup/connect4 -o json        # a type by name or SEC(): context, returns
+bpf_explorer -q doc fn vfs_unlink -o json               # fentry/fexit/fmod_ret/kprobe there? why
+bpf_explorer -q doc ls --type fn 'fs/xattr.c:vfs_*'     # the functions of a file, and attach kinds
+bpf_explorer -q doc ls --type struct_ops                # kernel ops structs BPF implements
+bpf_explorer -q doc struct_ops sched_ext_ops.enqueue    # an op: prototype, kernel-doc, a program
 ```
 
 Names are forgiving: `lsm/file_open`, `security_file_open`, `bpf_lsm_file_open`
@@ -47,12 +53,30 @@ refuses it, `unavailable`: no BPF LSM at that ref), `returns_type` (`int` can
 deny, `void` only observes), `args` with their kernel-doc, `types` (struct
 definitions of the arguments), `toctou`, `config` (the CONFIG it needs).
 
+From `doc fn`, read `attach`: each section `allowed` or not and `why`. Report
+the reason, not just yes/no: fmod_ret needs `ALLOW_ERROR_INJECTION` or a
+`security_*` name; sleepable fentry needs error injection outside the
+verifier's non-sleepable list; `notrace`/`noinstr`/inline rule out fentry. A
+`static` function may have been inlined by the compiler: the sources can't
+tell, so say "check `/sys/kernel/btf/vmlinux` on the target". `doc fn` finds
+the function with code search, which needs a token and searches master: a
+function renamed since (`do_unlinkat` is `filename_unlinkat` on master) exits
+3. Try the old ref's name with `--ref`, or `doc ls --type fn <file>`.
+
+From `doc prog`, read `context` (what the program gets) and `sections` (the
+`SEC()` names and attach types libbpf has at that ref). `return_values`,
+`can_deny` and `toctou` are hand-written from the kernel docs per type,
+`return_codes` from the uapi enum.
+
 ## 2. Availability across kernels and arches
 
 ```sh
 bpf_explorer -q doc avail --type lsm bpf_token_create -o json
 bpf_explorer -q doc avail --type lsm file_open --refs v5.10,v6.1,v6.12,master
 bpf_explorer -q doc avail --type tp_btf kvm_exit --arches x86,arm64 --refs v6.1,master
+bpf_explorer -q doc avail --type fn vfs_unlink          # its prototype, ref by ref
+bpf_explorer -q doc avail --type struct_ops sched_ext_ops   # since when; ops added
+bpf_explorer -q doc avail --type prog netfilter         # since when a program type exists
 ```
 
 Default refs: the maintained LTS kernels and master (`v5.10,v5.15,v6.1,v6.6,
@@ -84,7 +108,11 @@ too (`graph do_dentry_open`).
 
 Reading the human output: the left column is the kernel path in execution
 order, the right column the hooks each function runs (`◆` can deny, `◇`
-observes). Arrows name the functions in between ("via a → b", "back in x").
+observes). Cgroup programs appear where the kernel runs them
+(`BPF_CGROUP_RUN_*`): `graph setsockopt` shows `cgroup/setsockopt`. Most
+socket cgroup hooks (`connect4`, `bind4`, `sendmsg4`, `getpeername4`) sit
+behind `sk->sk_prot` or `sock->ops` pointers, so `graph connect` misses
+them; `doc prog cgroup/connect4` documents them. Arrows name the functions in between ("via a → b", "back in x").
 `⇣ getname: user memory copied in` marks where user data enters the kernel;
 `⚠ __user filename` marks functions still handed user pointers; `⚠ TOCTOU` on
 a hook means its arguments point to user memory.
@@ -108,8 +136,11 @@ the kinds of attach points, the TOCTOU classes, and the procedure. In short:
    see? Which kernels and arches must it run on? Ask if it changes the answer.
 2. Find candidates: `doc ls --type lsm <word> -d`, `doc ls --type tp_btf
    <word> -d`, and `graph <syscall>` for the syscalls involved.
-3. For each: `doc lsm|tp_btf <name> -o json`: can it deny, is it attachable,
-   sleepable, what objects does it get, its `toctou` verdict.
+3. For each: `doc lsm|tp_btf|fn <name> -o json`: can it deny, is it
+   attachable, sleepable, what objects does it get, its `toctou` verdict. For
+   network policy, the cgroup types (`doc prog cgroup/connect4`,
+   `cgroup/sendmsg4`, `cgroup/setsockopt`) decide on kernel copies per cgroup;
+   for packets, `doc prog xdp` or `tc/ingress`.
 4. On the path? `graph <syscall> --hook <name>` for every syscall that can
    cause the event (open: open, openat, openat2, creat, io_uring...).
 5. Available on the targets? `doc avail --type ... <name> --refs ...`.

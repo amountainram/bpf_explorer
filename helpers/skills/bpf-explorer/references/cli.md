@@ -23,19 +23,20 @@
 | 0 | done |
 | 1 | error: cache, file, unexpected kernel source layout |
 | 2 | usage: bad flag, unknown arch, `-o svg` outside graph |
-| 3 | not found: hook, tracepoint, syscall, ref, file; `graph --hook`: no matching hook on the path |
+| 3 | not found: hook, tracepoint, function, struct_ops or program type, ref, file; `graph --hook`: no matching hook on the path |
 | 4 | GitHub: unreachable, rate limited, a token needed |
 
 Errors print `error: ...` and `hint: ...` on stderr.
 
 ## Commands
 
-### `doc ls [PATTERN] [-d] [--type lsm|tp_btf]`
+### `doc ls [PATTERN] [-d] [--type lsm|tp_btf|fn|struct_ops|prog]`
 
-Without `--type`: the program types (`{"types": [{name, program_type,
-attach_types, sections, summary, docs}]}`). With it: the hooks or tracepoints,
-all or matching PATTERN: a substring, or a glob (`*`, `?`) of the whole name.
-`-d` matches the documentation too. No match exits 3.
+Without `--type`: what `doc` documents (`{"types": [{name, program_type,
+attach_types, sections, summary, docs}]}`). With it: the hooks, tracepoints,
+functions, struct_ops types or program types, all or matching PATTERN: a
+substring, or a glob (`*`, `?`) of the whole name. `-d` matches the
+documentation too (not for `fn`, `struct_ops`: exit 2). No match exits 3.
 
 ```json
 {"git_ref": "master", "pattern": "file_o", "total": 280,
@@ -51,6 +52,31 @@ all or matching PATTERN: a substring, or a glob (`*`, `?`) of the whole name.
 ```
 `event`: also a tracefs event (`tp/<system>/<name>`); `faultable`: takes
 sleepable `tp_btf.s/` programs.
+
+```json
+{"git_ref": "master", "pattern": "cgroup", "total": 32,
+ "types": [{"name": "cgroup_sock_addr", "program_type": "BPF_PROG_TYPE_CGROUP_SOCK_ADDR",
+            "context": "struct bpf_sock_addr", "sections": ["cgroup/bind4", "..."], "summary": "..."}]}
+```
+`--type prog`: the program types of `include/linux/bpf_types.h` at the ref,
+`sections` their libbpf `SEC()` names (`<target>` where one follows).
+
+```json
+{"git_ref": "master", "pattern": "tcp*", "total": 10,
+ "types": [{"name": "tcp_congestion_ops", "ops": 14, "registered": {...}, "summary": null}]}
+```
+`--type struct_ops`: the structs registered for BPF; `ops`: how many function
+pointers a program can fill in (`null`: the definition was not found).
+
+```json
+{"git_ref": "master", "pattern": "fs/xattr.c:vfs_set*", "files": 1,
+ "functions": [{"name": "vfs_setxattr", "kind": "function", "defined": {...},
+                "attach": ["fentry", "fexit", "kprobe", "kretprobe"]}]}
+```
+`--type fn` needs PATTERN: `PATH[:GLOB]`, a file or a directory's `.c` files
+(`fs/xattr.c:vfs_*`, `fs/notify`), or a whole name GitHub code search finds
+(`vfs_getxattr`: code search matches whole identifiers, not their parts).
+`attach`: the kinds the sources allow; `doc fn` says why.
 
 ### `doc lsm <HOOK>`
 
@@ -88,7 +114,67 @@ Can deny: `returns_type == "int"` and `bpf.status` is `yes` or `sleepable`.
 `record` is what a `tp/` program reads (the event record), `args` what a
 `tp_btf/` program gets.
 
-### `toctou` (in both)
+### `doc fn <FUNCTION|SYSCALL>`
+
+```json
+{"name": "should_failslab", "git_ref": "master", "arch": "x86",
+ "prototype": "int should_failslab(struct kmem_cache *s, gfp_t gfpflags)",
+ "kind": "function", "attributes": [], "defined": {...}, "comment": null,
+ "args": [{"name": "s", "type": "struct kmem_cache *", "description": null}],
+ "error_injection": "ERRNO",
+ "attach": [{"section": "fmod_ret/should_failslab", "allowed": true,
+             "why": "ALLOW_ERROR_INJECTION(should_failslab, ERRNO)"},
+            {"section": "fentry.s/should_failslab", "allowed": false,
+             "why": "in the verifier's btf_non_sleepable_error_inject"}],
+ "toctou": {...}, "types": [...], "references": [...]}
+```
+- `attach` lists `fentry`, `fexit`, `fmod_ret`, `fentry.s`, `fexit.s`,
+  `kprobe`, `kretprobe` (and for a syscall `ksyscall/<name>` first and
+  `tp/syscalls/sys_enter_<name>` last), each `allowed` or not with `why`:
+  inline, `notrace`, `noinstr`, `__init`, `NOKPROBE_SYMBOL`, the verifier's
+  `btf_id_deny`/`noreturn_deny`/`btf_non_sleepable_error_inject`, error
+  injection, the `security_*` rule.
+- `kind`: `function`, `static` (`why` adds that the compiler may have inlined
+  it: check `/sys/kernel/btf/vmlinux`), `inline`, `syscall`.
+- A syscall (`openat`, `sys_openat`) is named by its arch wrapper
+  (`__x64_sys_openat`): fentry there gets `struct pt_regs *`.
+- The file comes from code search (a token; master), read at `--ref`.
+
+### `doc struct_ops <STRUCT[.OP]>`
+
+```json
+{"name": "tcp_congestion_ops", "git_ref": "master", "ops_name": "tcp_congestion_ops",
+ "registered": {...}, "defined": {...}, "comment": null,
+ "ops": [{"name": "ssthresh", "prototype": "u32 ssthresh(struct sock *sk)",
+          "comment": "return slow start threshold (required)", "section": "struct_ops/ssthresh"}],
+ "fields": [{"declaration": "char name[TCP_CA_NAME_MAX]", "comment": null}],
+ "program": "SEC(\"struct_ops/ssthresh\") ...", "toctou": {...}, "references": [...]}
+```
+`STRUCT.OP` (or `STRUCT::OP`) keeps that op only, and drops `fields`.
+
+### `doc prog <TYPE|SECTION>`
+
+```json
+{"name": "cgroup_sock_addr", "program_type": "BPF_PROG_TYPE_CGROUP_SOCK_ADDR",
+ "context": "struct bpf_sock_addr", "kernel_context": "struct bpf_sock_addr_kern",
+ "config": "CONFIG_NET && CONFIG_CGROUP_BPF", "defined": {...},
+ "summary": "...", "runs": "...", "section": "cgroup/connect4",
+ "sections": [{"section": "cgroup/connect4", "attach_type": "BPF_CGROUP_INET4_CONNECT",
+               "sleepable": false, "flags": ["SEC_ATTACHABLE"], "note": null, "defined": {...}}],
+ "return_values": "...", "return_codes": [], "can_deny": true, "toctou": "...",
+ "attach_points": null, "types": [...], "references": [...]}
+```
+- TYPE: `xdp`, `BPF_PROG_TYPE_XDP`, or the verifier ops name (`cg_sock_addr`).
+  SECTION: a `SEC()` name, matched as libbpf does (`kprobe/vfs_unlink`,
+  `tc/ingress`); `section` echoes it.
+- `return_codes`: the values of the type's uapi enum (`XDP_PASS`...), when it
+  has one. `summary`, `runs`, `return_values`, `can_deny` and `toctou` come
+  from the kernel docs, not the sources: `null` for a type the tool does not
+  know.
+- `attach_points`: the `doc` command for the type's attach points
+  (`bpf_explorer doc fn vfs_unlink`), if there is one.
+
+### `toctou` (in `doc lsm`, `tp_btf`, `fn`, `struct_ops`)
 
 ```json
 {"user_memory": [{"arg": "regs", "why": "the syscall's raw arguments: its pointers are user memory"}],
@@ -98,7 +184,7 @@ Can deny: `returns_type == "int"` and `bpf.status` is `yes` or `sleepable`.
 (ioctl/fcntl/prctl `unsigned long arg`); the syscall's raw arguments
 (`sys_enter`). Empty: the arguments are kernel data.
 
-### `doc avail <NAME> --type lsm|tp_btf [--refs R1,R2] [--arches A1,A2]`
+### `doc avail <NAME> --type lsm|tp_btf|fn|struct_ops|prog [--refs R1,R2] [--arches A1,A2]`
 
 ```json
 {"name": "bpf_token_create", "kind": "lsm",
@@ -108,8 +194,15 @@ Can deny: `returns_type == "int"` and `bpf.status` is `yes` or `sleepable`.
            "prototype": "int bpf_token_create(...)", "defined": {...}, "note": "CONFIG_BPF_SYSCALL"}],
  "changes": ["v6.6 → v6.9: added", "v6.9 → v6.12: int ... became int ..."]}
 ```
-`arch` is set for tracepoints only. Exit 0 whether available or not. An
-unknown ref is a row with `note: "no such ref in torvalds/linux"`.
+`arch` is set for tracepoints only (`--arches` counts for them only). Exit 0
+whether available or not. An unknown ref is a row with `note: "no such ref in
+torvalds/linux"`. Per type:
+- `fn`: `bpf` lists the attach kinds allowed. A function not found has a note
+  saying so: code search finds the file on master, so the function may live
+  in another file at that ref.
+- `struct_ops`: `prototype` is `struct X: N ops`, `members` the op names, and
+  `changes` names the ops added and removed.
+- `prog`: `prototype` is the context and `bpf` the sections.
 
 ### `graph <SYSCALL|FUNCTION> [--hook PATTERN] [--depth N] [--max-functions N] [--exclude PATHS] [--teardown]`
 
@@ -137,7 +230,10 @@ unknown ref is a row with `note: "no such ref in torvalds/linux"`.
   objects built from the copy, are past the user-memory race.
 - `hook.user_memory`: the hook's arguments pointing to user memory (TOCTOU).
 - Hook `kind`: `lsm`, `tp_btf`, `tp`, `ksyscall`, `kretsyscall`, `fentry`,
-  `fexit`, `fmod_ret`.
+  `fexit`, `fmod_ret`, `cgroup`. A `cgroup` hook is a `BPF_CGROUP_RUN_*` in
+  the code; its `section` is the libbpf name of the attach type
+  (`cgroup/setsockopt`), its `note` the attach type and what a program may
+  rewrite there. Its arguments are kernel copies.
 
 To find the chain to a hook in the JSON: walk from node 0 depth first through
 `call` steps until a node has the hook step; or just run `--hook`.

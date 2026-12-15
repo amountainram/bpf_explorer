@@ -11,21 +11,22 @@
 //!
 //! The hooks: a `call_int_hook(file_open, ...)` (or any `*hook*(name, ...)`
 //! naming an LSM hook) is `lsm/file_open`; a `trace_<x>(...)` of a
-//! tracepoint of the tree is `tp_btf/<x>`; a syscall has its entry and exit
-//! attach points. In `security/`, only the `security_*` calls are followed:
+//! tracepoint of the tree is `tp_btf/<x>`; a `BPF_CGROUP_RUN_*(...)` is the
+//! cgroup program of its attach type (`cgroup/connect4`); a syscall has its
+//! entry and exit attach points. In `security/`, only the `security_*` calls are followed:
 //! the rest is the LSM framework.
 //!
 //! Function pointers (`f->f_op->open(...)`) are not followed: what they
 //! point to is decided at run time.
 
-use super::{Lsm, tp_btf::NOT_KERNEL, tp_btf::Tracepoints};
+use super::{lsm::Lsm, tp_btf::NOT_KERNEL, tp_btf::Tracepoints};
 use crate::{
     cli::GraphArgs,
     error::{Error, Result},
     github::Source,
     kernel::{
         calls::{self, FnDef},
-        includes, toctou,
+        includes, progs, toctou,
     },
     model::*,
     output::{self, Output},
@@ -148,12 +149,52 @@ fn user_memory(hook: &str, args: &[crate::kernel::c::Arg]) -> Vec<String> {
         .collect()
 }
 
-/// What the LSM hooks and tracepoints are, by name.
+/// What the LSM hooks, tracepoints and cgroup hooks are, by name.
 struct Hooks {
     /// LSM hook to its attach point.
     lsm: HashMap<String, HookPoint>,
     /// Tracepoint (`sched_switch`) to its attach point.
     tracepoints: HashMap<String, HookPoint>,
+    /// `BPF_CGROUP_RUN_PROG_INET4_CONNECT` to `BPF_CGROUP_INET4_CONNECT`.
+    cgroup_macros: HashMap<String, String>,
+    /// The cgroup attach types of the ref (`BPF_CGROUP_INET4_CONNECT`), and
+    /// their `SEC()` names (`cgroup/connect4`).
+    cgroup_sections: CgroupSections,
+}
+
+/// The cgroup attach types, and their `SEC()` names.
+type CgroupSections = Vec<(String, Option<String>)>;
+
+/// The cgroup attach types and their libbpf sections; the
+/// `BPF_CGROUP_RUN_*` macros naming them. Empty before cgroup BPF.
+fn cgroup_hooks(source: &Source) -> Result<(HashMap<String, String>, CgroupSections)> {
+    let mut files = source
+        .fetch_all(&[progs::BPF_CGROUP_H, progs::LIBBPF_C, progs::UAPI_BPF_H])
+        .into_iter();
+    let mut next = || files.next().expect("one result per file");
+    let (header, libbpf_c, uapi) = (next()?, next()?, next()?);
+    let (Some(header), Some(uapi)) = (header, uapi) else {
+        return Ok((HashMap::new(), Vec::new()));
+    };
+    let sections = libbpf_c
+        .as_deref()
+        .map(progs::parse_sections)
+        .unwrap_or_default();
+    let types: Vec<(String, Option<String>)> = progs::enum_values(&uapi, "bpf_attach_type")
+        .into_iter()
+        .map(|value| value.split('=').next().unwrap_or(&value).to_owned())
+        .filter(|ty| ty.starts_with("BPF_CGROUP_"))
+        .map(|ty| {
+            let section = sections
+                .iter()
+                .filter(|sec| sec.attach_type.as_deref() == Some(ty.as_str()))
+                .min_by_key(|sec| (sec.target, sec.comment.is_some()))
+                .map(progs::SecDef::section);
+            (ty, section)
+        })
+        .collect();
+    let known: Vec<String> = types.iter().map(|(ty, _)| ty.clone()).collect();
+    Ok((progs::cgroup_macros(&header, &known), types))
 }
 
 impl Hooks {
@@ -201,7 +242,54 @@ impl Hooks {
                 (tp.name, point)
             })
             .collect();
-        Ok(Self { lsm, tracepoints })
+        let (cgroup_macros, cgroup_sections) = cgroup_hooks(source)?;
+        Ok(Self {
+            lsm,
+            tracepoints,
+            cgroup_macros,
+            cgroup_sections,
+        })
+    }
+
+    /// The cgroup hook a `BPF_CGROUP_RUN_*` call runs.
+    fn cgroup(&self, name: &str, args: &[String]) -> Option<HookPoint> {
+        let known: Vec<String> = self
+            .cgroup_sections
+            .iter()
+            .map(|(ty, _)| ty.clone())
+            .collect();
+        let ty = progs::cgroup_attach_type(&self.cgroup_macros, &known, name, args)?;
+        let section = self
+            .cgroup_sections
+            .iter()
+            .find(|(known, _)| *known == ty)
+            .and_then(|(_, section)| section.clone());
+        let rewrites = [
+            "CONNECT",
+            "BIND",
+            "SENDMSG",
+            "RECVMSG",
+            "GETPEERNAME",
+            "GETSOCKNAME",
+        ]
+        .iter()
+        .any(|word| ty.contains(word))
+            && !ty.contains("POST_BIND");
+        let mut notes = vec![format!("cgroup: {ty}")];
+        if rewrites {
+            notes.push("may rewrite the address".to_owned());
+        }
+        if ty.contains("SOCKOPT") {
+            notes.push("may rewrite the option value".to_owned());
+        }
+        Some(HookPoint {
+            section: section.unwrap_or_else(|| ty.clone()),
+            kind: "cgroup",
+            can_deny: progs::cgroup_can_deny(&ty),
+            sleepable: None,
+            note: Some(notes.join("; ")),
+            user_memory: Vec::new(),
+        })
     }
 
     /// The hook a call runs, if it is one.
@@ -445,6 +533,11 @@ impl Graph<'_> {
                 for (offset, copy) in toctou::class_copies(body) {
                     found_hooks.push((offset, Step::Copy(copy)));
                 }
+                for (offset, name, call_args) in progs::cgroup_runs(body) {
+                    if let Some(hook) = hooks.cgroup(&name, &call_args) {
+                        found_hooks.push((offset, Step::Hook(hook)));
+                    }
+                }
                 for call in calls::calls(body) {
                     if let Some(hook) = hooks.of(&call) {
                         found_hooks.push((call.offset, Step::Hook(hook)));
@@ -635,35 +728,75 @@ fn wanted_name(name: &str) -> &str {
     }
 }
 
-pub fn graph(source: &Source, arch: &str, args: &GraphArgs, output: &Output) -> Result<CallGraph> {
-    let tree = source.tree()?;
-    super::check_arch(arch, &tree)?;
-    let hooks = Hooks::load(source, arch, output)?;
-    let mut graph = Graph {
-        source,
-        arch,
-        tree: Tree::new(tree.into_iter().map(|file| file.path).collect(), arch),
-        files: HashMap::new(),
-        includes: HashMap::new(),
-        nodes: Vec::new(),
-        index: HashMap::new(),
-        exclude: args
-            .exclude
-            .iter()
-            .map(|prefix| prefix.trim().trim_start_matches('/').to_owned())
-            .filter(|prefix| !prefix.is_empty())
-            .collect(),
-        unresolved: HashSet::new(),
-        truncated: false,
-    };
+impl<'a> Graph<'a> {
+    fn new(source: &'a Source, arch: &'a str, exclude: &[String]) -> Result<Self> {
+        let tree = source.tree()?;
+        super::check_arch(arch, &tree)?;
+        Ok(Graph {
+            source,
+            arch,
+            tree: Tree::new(tree.into_iter().map(|file| file.path).collect(), arch),
+            files: HashMap::new(),
+            includes: HashMap::new(),
+            nodes: Vec::new(),
+            index: HashMap::new(),
+            exclude: exclude
+                .iter()
+                .map(|prefix| prefix.trim().trim_start_matches('/').to_owned())
+                .filter(|prefix| !prefix.is_empty())
+                .collect(),
+            unresolved: HashSet::new(),
+            truncated: false,
+        })
+    }
 
-    let name = wanted_name(&args.name);
-    let (root, syscall) = find_root(&mut graph, name).or_else(|err| match err {
-        // `do_filp_open`, not a syscall named `filp_open`
-        Error::FunctionNotFound { .. } if name != args.name => find_root(&mut graph, &args.name),
-        err => Err(err),
-    })?;
-    let name = if syscall { name } else { args.name.as_str() };
+    /// The node of the syscall or function `wanted` names, and whether it
+    /// is a syscall, and the name it goes by.
+    fn root<'n>(&mut self, wanted: &'n str) -> Result<(usize, bool, &'n str)> {
+        let name = wanted_name(wanted);
+        let (root, syscall) = find_root(self, name).or_else(|err| match err {
+            // `do_filp_open`, not a syscall named `filp_open`
+            Error::FunctionNotFound { .. } if name != wanted => find_root(self, wanted),
+            err => Err(err),
+        })?;
+        Ok((root, syscall, if syscall { name } else { wanted }))
+    }
+}
+
+/// A function, or syscall, found in the sources: for `doc fn`.
+pub(super) struct Located {
+    pub(super) path: String,
+    pub(super) def: FnDef,
+    /// The text of its file.
+    pub(super) text: String,
+    /// The syscall it defines: `openat`.
+    pub(super) syscall: Option<String>,
+}
+
+/// Where `name` (a function, a syscall, `fentry/name`) is defined.
+pub(super) fn locate(source: &Source, arch: &str, name: &str) -> Result<Located> {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let mut graph = Graph::new(source, arch, &[])?;
+    let (root, syscall, name) = graph.root(name)?;
+    let node = graph.nodes.swap_remove(root);
+    let text = graph
+        .files
+        .remove(&node.path)
+        .flatten()
+        .map(|file| file.text)
+        .unwrap_or_default();
+    Ok(Located {
+        path: node.path,
+        def: node.def,
+        text,
+        syscall: syscall.then(|| name.to_owned()),
+    })
+}
+
+pub fn graph(source: &Source, arch: &str, args: &GraphArgs, output: &Output) -> Result<CallGraph> {
+    let mut graph = Graph::new(source, arch, &args.exclude)?;
+    let hooks = Hooks::load(source, arch, output)?;
+    let (root, syscall, name) = graph.root(&args.name)?;
     root_hooks(&mut graph, root, syscall.then_some(name), &hooks)?;
     output::status(
         output.quiet(),

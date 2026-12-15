@@ -49,6 +49,7 @@ grep -qx "bpf_explorer $(cargo metadata --no-deps --format-version 1 | sed -n 's
 expect 0 data "$bin" doc ls
 expect 0 data "$bin" doc ls -o json
 grep -q '"name": "lsm"' "$out/stdout" || fail "doc ls -o json: no lsm type"
+grep -q '"name": "struct_ops"' "$out/stdout" || fail "doc ls -o json: no struct_ops type"
 expect 0 data "$bin" -q doc ls lsm -o markdown
 endgroup
 
@@ -56,6 +57,8 @@ group "usage errors"
 expect 2 empty "$bin" doc lsm
 expect 2 empty "$bin" -o svg doc ls
 expect 2 empty "$bin" doc ls -d
+expect 2 empty "$bin" doc struct_ops
+expect 2 empty "$bin" doc ls --type fn
 expect 2 empty "$bin" completions script fish
 endgroup
 
@@ -69,6 +72,8 @@ grep -q '^avail' "$out/stdout" || fail "doc <TAB>: no avail"
 # nothing cached: a message, no GitHub
 expect 0 data "$bin" completions complete --index 3 -- bpf_explorer doc lsm ""
 grep -q '^#no LSM hooks cached' "$out/stdout" || fail "doc lsm <TAB>: no message"
+expect 0 data "$bin" completions complete --index 3 -- bpf_explorer doc prog ""
+grep -q '^#no program types cached' "$out/stdout" || fail "doc prog <TAB>: no message"
 endgroup
 
 group "linkage"

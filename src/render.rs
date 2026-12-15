@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 mod graph;
 mod highlight;
+mod progs;
 
 use highlight::{highlight_c, highlight_line};
 

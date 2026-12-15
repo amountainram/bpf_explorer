@@ -325,6 +325,58 @@ pub fn describe(source: &Source, arch: &str, name: &str, output: &Output) -> Res
     })
 }
 
+/// `doc avail`: the tracepoint at this ref, on `arch`.
+pub(super) fn avail_row(
+    source: &Source,
+    name: &str,
+    arch: &str,
+    output: &Output,
+    row: &mut AvailRow,
+) -> Result<()> {
+    let tps = match Tracepoints::load(source, arch, output) {
+        Ok(tps) => tps,
+        Err(Error::UnknownArch { .. }) => {
+            row.note = Some(format!("no arch/{arch}/ at this ref"));
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    let wanted = wanted_names(name);
+    let found = wanted
+        .iter()
+        .find_map(|w| tps.list.iter().find(|tp| tp.name == *w));
+    if let Some(tp) = found {
+        row.available = true;
+        row.bpf = Some(
+            if tp.faultable {
+                "tp_btf.s (faultable)"
+            } else {
+                "tp_btf"
+            }
+            .to_owned(),
+        );
+        row.prototype = Some(format!(
+            "void trace_{}({})",
+            tp.name,
+            crate::kernel::c::arg_list(&tp.args)
+        ));
+        row.defined = Some(Location {
+            path: tp.path.clone(),
+            line: tp.line,
+            url: source.blob_url(&tp.path, Some(tp.line)),
+        });
+        let mut notes = Vec::new();
+        if let (Some(system), true) = (&tp.system, tp.event) {
+            notes.push(format!("tp/{system}/{}", tp.name));
+        }
+        if !tp.config.is_empty() {
+            notes.push(tp.config.join(" && "));
+        }
+        row.note = (!notes.is_empty()).then(|| notes.join("; "));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

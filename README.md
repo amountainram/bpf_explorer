@@ -2,9 +2,12 @@
 
 Documentation of BPF program types, read from the Linux sources
 ([torvalds/linux](https://github.com/torvalds/linux) on GitHub) at any kernel
-ref and arch: the LSM hooks and tracepoints you can attach to, what they get,
-which kernels have them, where a syscall runs them, and which of them a
-program can be fooled at (TOCTOU: reading user memory the kernel copies later).
+ref and arch. It covers:
+
+- every program type, with its context, its `SEC()` names and what its return value does;
+- the LSM hooks, tracepoints, kernel functions and struct_ops you can attach to, and what they get;
+- which kernels have them, and where a syscall runs them;
+- which of them a program can be fooled at (TOCTOU: reading user memory the kernel copies later).
 
 ```sh
 bpf_explorer doc ls --type lsm 'inode_*xattr'          # find hooks
@@ -12,6 +15,9 @@ bpf_explorer doc lsm file_open --ref v6.12             # one hook, its types, a 
 bpf_explorer doc avail --type lsm bpf_token_create     # in which kernels, with which prototype
 bpf_explorer graph execve -o svg -f execve.svg         # the hooks on a syscall's path
 bpf_explorer graph execve --hook bprm_check            # is that hook on it? how?
+bpf_explorer doc prog cgroup/connect4                  # a program type, from a SEC() name
+bpf_explorer doc fn vfs_unlink                         # fentry? fmod_ret? kprobe? and why
+bpf_explorer doc struct_ops sched_ext_ops              # the ops a scheduler implements
 ```
 
 Skills and agents for Claude Code that drive it, to pick the right hook for a
@@ -34,11 +40,15 @@ its `.sha256`. They are not signed: macOS quarantines a downloaded one
 
 | Command | What it prints |
 |---|---|
-| `doc ls` | the program types documented: `lsm` (BPF_PROG_TYPE_LSM), `tp_btf` (BPF_PROG_TYPE_TRACING) |
-| `doc ls --type lsm\|tp_btf [PATTERN] [-d]` | the LSM hooks or tracepoints, those containing PATTERN or matching it as a glob; `-d` searches their docs too |
+| `doc ls` | what `doc` documents: `lsm`, `tp_btf`, `fn`, `struct_ops`, `prog` |
+| `doc ls --type lsm\|tp_btf\|prog\|struct_ops [PATTERN] [-d]` | the LSM hooks, tracepoints, program types or struct_ops types, those containing PATTERN or matching it as a glob; `-d` searches their docs too |
+| `doc ls --type fn <PATH[:GLOB]\|NAME>` | the functions of a file or directory (`'fs/xattr.c:vfs_*'`), or of the files code search finds for a name, and their attach points |
 | `doc lsm <HOOK>` | one LSM hook, see below |
 | `doc tp_btf <TRACEPOINT>` | one tracepoint, see below |
-| `doc avail <NAME> --type lsm\|tp_btf` | whether a hook or tracepoint is there, and its prototype, across kernel refs and arches |
+| `doc fn <FUNCTION\|SYSCALL>` | a kernel function as an attach point, see below |
+| `doc struct_ops <STRUCT[.OP]>` | a kernel ops struct BPF implements, see below |
+| `doc prog <TYPE\|SECTION>` | any program type, see below |
+| `doc avail <NAME> --type <TYPE>` | whether a hook, tracepoint, function, struct_ops or program type is there, and its prototype, across kernel refs (and arches) |
 | `graph <SYSCALL\|FUNCTION>` | the path of a syscall in the kernel, in the order it runs, and the BPF hooks on the way |
 | `completions script\|install [bash\|zsh]` | shell completion |
 
@@ -62,14 +72,73 @@ the types of its arguments. The trace headers are found in the tree, for the
 
 ![doc tp_btf sched_switch](docs/img/doc_tp_btf_sched_switch.png)
 
-### `doc avail <NAME> --type lsm|tp_btf`
+### `doc fn <FUNCTION|SYSCALL>`
+
+Which attach points the kernel takes on a function, and why. The answer comes
+from:
+
+- how the function is defined: inline (no symbol), `notrace` or `noinstr`
+  (no fentry), `__init` (gone after boot);
+- the markers of its file: `ALLOW_ERROR_INJECTION` (fmod_ret, sleepable
+  fentry, `bpf_override_return`) and `NOKPROBE_SYMBOL`;
+- the verifier's deny lists in `kernel/bpf/verifier.c`: `btf_id_deny`,
+  `noreturn_deny`, `btf_non_sleepable_error_inject`;
+- the `security_*` rule for fmod_ret.
+
+A syscall is documented on its arch wrapper (`__x64_sys_openat`), with
+`ksyscall/` and its `tp/syscalls/` event. The doc also has its prototype,
+comment, parameters, TOCTOU and types. What the sources can't tell is whether
+the compiler inlined a static function: check the BTF of the running kernel.
+The function is found with GitHub code search (so a token), then read at the ref.
+
+```console
+$ bpf_explorer doc fn should_failslab
+  fmod_ret/should_failslab   yes  ALLOW_ERROR_INJECTION(should_failslab, ERRNO)
+  fentry.s/should_failslab   no   in the verifier's btf_non_sleepable_error_inject
+  kprobe/should_failslab     yes  probeable; bpf_override_return works: ALLOW_ERROR_INJECTION
+```
+
+### `doc struct_ops <STRUCT[.OP]>`
+
+A struct the kernel registers for BPF (`register_bpf_struct_ops`; listed in
+`bpf_struct_ops_types.h` before v6.9), such as `tcp_congestion_ops`,
+`sched_ext_ops`, `Qdisc_ops` or `hid_bpf_ops`. The doc has:
+
+- where the struct is registered and defined, and the `.name` user space
+  knows it by;
+- every op with its prototype, kernel-doc and `struct_ops/<op>` section;
+- the data fields;
+- a program skeleton, with its `.struct_ops.link` map.
+
+`sched_ext_ops.enqueue` narrows the doc to one op.
+
+### `doc prog <TYPE|SECTION>`
+
+Any of the program types of `include/linux/bpf_types.h`, by name (`xdp`,
+`BPF_PROG_TYPE_XDP`) or by a `SEC()` name (`cgroup/connect4`, `tc/ingress`,
+`kprobe/vfs_unlink`, matched as libbpf does). The doc has:
+
+- the context a program gets (`struct xdp_md`) and the struct the kernel
+  passes behind it (`struct xdp_buff`), both with their definitions;
+- the config the type needs;
+- every `SEC()` name libbpf gives it, with its attach type and flags, read
+  from libbpf's `section_defs[]` at the ref (v5.10's macros included);
+- where the type runs, what its return value does, and the uapi enum of its
+  return codes (`xdp_action`, `sk_action`);
+- whether it can deny, its TOCTOU standing, and the `doc` command for its
+  attach points.
+
+### `doc avail <NAME> --type <TYPE>`
 
 One row per kernel ref (and per arch, for tracepoints): whether it is there,
 what BPF can do with it, its prototype ("same" when unchanged), the config it
 needs; then what changed from ref to ref. `--refs` defaults to the maintained
 LTS kernels and master (`v5.10,v5.15,v6.1,v6.6,v6.12,master`), `--arches` to
 `--arch`. A program built against one prototype misreads the arguments of
-another: this is where to look before supporting an older kernel.
+another: this is where to look before supporting an older kernel. For a
+struct_ops type, the changes name the ops added and removed. For a function,
+code search finds its file on master, so a function that lived elsewhere at
+an older ref shows as not found there, with a note saying so.
 
 ![doc avail bpf_token_create](docs/img/doc_avail.png)
 
@@ -81,6 +150,10 @@ when they observe, coral when a program there can deny the call. Only the
 functions running hooks get a box; those in between are named on the arrows
 ("via a → b", "back in X"), and a function called again shows the hooks it
 runs again.
+
+Cgroup programs show where the kernel runs them, from its
+`BPF_CGROUP_RUN_*` macros: `graph setsockopt` shows `cgroup/setsockopt`,
+which can deny the call and rewrite the option value.
 
 A syscall also gets its own attach points, where they run:
 `tp_btf/sys_enter` and `sys_exit`, `tp/syscalls/sys_{enter,exit}_<name>`,
@@ -209,7 +282,7 @@ build in this repository.
 | 0 | done |
 | 1 | error (cache, file, unexpected kernel source layout) |
 | 2 | invalid usage |
-| 3 | not found: no such hook, tracepoint, syscall, ref or file at that ref; with `graph --hook`, no such hook on the path |
+| 3 | not found: no such hook, tracepoint, function, struct_ops or program type, syscall, ref or file at that ref; with `graph --hook`, no such hook on the path |
 | 4 | GitHub unreachable, rate limited, a token needed or an unexpected response |
 
 ## Build

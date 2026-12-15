@@ -306,6 +306,14 @@ pub fn describe(source: &Source, arch: &str, name: &str, output: &Output) -> Res
             alternatives,
             return_values: "ignored by the kernel (return 0)",
             program,
+            skips: super::skips(source, &{
+                use crate::kernel::skips::Runner;
+                let mut runners = vec![Runner::RawTp];
+                if found.event {
+                    runners.push(Runner::TraceCall);
+                }
+                runners
+            })?,
         },
         types,
         references: vec![

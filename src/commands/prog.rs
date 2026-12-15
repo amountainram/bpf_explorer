@@ -282,6 +282,10 @@ pub(super) fn describe(
         return_values: about.as_ref().map(|about| about.returns),
         return_codes,
         can_deny: about.as_ref().map(|about| about.can_deny),
+        skips: super::skips(
+            source,
+            &crate::kernel::skips::Runner::of_prog_type(&ty.prog_type),
+        )?,
         toctou: about.as_ref().map(|about| about.toctou),
         attach_points,
         types,

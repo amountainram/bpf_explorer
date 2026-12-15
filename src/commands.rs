@@ -5,6 +5,7 @@
 //! [`list`], [`describe`] and `avail` dispatch to them.
 
 mod avail;
+mod drift;
 mod func;
 mod graph;
 mod lsm;
@@ -46,6 +47,12 @@ pub fn run(cli: Cli) -> Result<()> {
             output.data(&describe(ty, &source, &arch, name, &output)?)
         }
         Command::Graph(args) => output.data(&graph::graph(&source, &arch, &args, &output)?),
+        Command::Drift(args) => output.data(&drift::drift(
+            &args,
+            &arch,
+            |git_ref| Source::new(git_ref, cli.timeout, cli.refresh, output.quiet()),
+            &output,
+        )?),
         Command::Completions(command) => completions(command, &output),
     }
 }
@@ -106,6 +113,44 @@ fn toctou(name: &str, args: &[c::Arg], lsm: bool) -> Toctou {
                 why: arg.why,
             })
             .collect(),
+    }
+}
+
+/// The code running each kind of program at the ref, for [`skips`].
+fn skip_sources(source: &Source) -> Result<crate::kernel::skips::Sources> {
+    let mut texts = source.fetch_all(&crate::kernel::skips::FILES).into_iter();
+    let mut next = || texts.next().expect("one result per file");
+    Ok(crate::kernel::skips::Sources::new([
+        next()?,
+        next()?,
+        next()?,
+        next()?,
+    ]))
+}
+
+/// Whether the kernel may skip the programs run by `runners`.
+fn skips(source: &Source, runners: &[crate::kernel::skips::Runner]) -> Result<Vec<SkipDoc>> {
+    if runners.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sources = skip_sources(source)?;
+    Ok(runners
+        .iter()
+        .map(|&runner| skip_doc(source, sources.skip(runner)))
+        .collect())
+}
+
+fn skip_doc(source: &Source, skip: crate::kernel::skips::Skip) -> SkipDoc {
+    SkipDoc {
+        sections: skip.runner.sections(),
+        skipped: skip.skipped,
+        when: skip.when,
+        counter: skip.counter,
+        defined: skip.at.map(|(path, line)| Location {
+            path: path.to_owned(),
+            line,
+            url: source.blob_url(path, Some(line)),
+        }),
     }
 }
 

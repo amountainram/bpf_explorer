@@ -91,6 +91,18 @@ pub fn progs(current: &OsStr) -> Vec<CompletionCandidate> {
     candidates(found, current)
 }
 
+/// `drift <TYPE> <NAME>`: the names of the type on the line.
+pub fn drift_names(current: &OsStr) -> Vec<CompletionCandidate> {
+    match Scope::current().drift_type.as_deref() {
+        Some("lsm") => hooks(current),
+        Some("tp_btf" | "tp-btf") => tracepoints(current),
+        Some("fn") => syscalls(current),
+        Some("struct_ops" | "struct-ops") => struct_ops(current),
+        Some("prog") => progs(current),
+        _ => Vec::new(),
+    }
+}
+
 /// The refs cached, the last used first, and master.
 pub fn refs(current: &OsStr) -> Vec<CompletionCandidate> {
     let mut found: Names = github::cached_refs()

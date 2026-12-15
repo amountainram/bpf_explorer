@@ -49,6 +49,7 @@ its `.sha256`. They are not signed: macOS quarantines a downloaded one
 | `doc struct_ops <STRUCT[.OP]>` | a kernel ops struct BPF implements, see below |
 | `doc prog <TYPE\|SECTION>` | any program type, see below |
 | `doc avail <NAME> --type <TYPE>` | whether a hook, tracepoint, function, struct_ops or program type is there, and its prototype, across kernel refs (and arches) |
+| `drift <TYPE> <NAME> [--refs R]` | what changed in the doc of a hook, tracepoint, function, struct_ops or program type from each ref to the next, sorted into behavior, documentation, types, location and presence |
 | `graph <SYSCALL\|FUNCTION>` | the path of a syscall in the kernel, in the order it runs, and the BPF hooks on the way |
 | `completions script\|install [bash\|zsh]` | shell completion |
 
@@ -142,6 +143,46 @@ an older ref shows as not found there, with a note saying so.
 
 ![doc avail bpf_token_create](docs/img/doc_avail.png)
 
+### `drift <TYPE> <NAME>`
+
+`doc avail` says whether it is there and with which prototype; `drift` says
+everything else that changed. It builds the whole doc (`doc <TYPE> <NAME>`)
+at each ref and compares it with the previous ref's, field by field. Line
+numbers, URLs and generated text (program skeletons, TOCTOU verdicts) are
+left out, and so is re-wrapped prose. Each change is in one class:
+
+| Class | |
+|---|---|
+| behavior | what a program sees or can do: prototype, arguments, BPF status, sections, sleepable, the attach kinds allowed, skips, the tracepoint record, ops and fields |
+| documentation | the kernel-doc and comments |
+| types | the definitions of the structs it is handed, as line diffs |
+| location | the file it is declared in |
+| presence | not there at a ref, or there again |
+
+```sh
+bpf_explorer drift lsm file_open --only behavior   # LTS kernels and master
+bpf_explorer drift lsm file_open --refs v5.10..v5.12 --only behavior
+bpf_explorer drift fn vfs_unlink --refs v6.1,v6.6
+bpf_explorer drift struct_ops sched_ext_ops --refs v6.12,master -o json
+```
+
+```
+v5.10 → v5.11
+  behavior       bpf.sections  + lsm.s/file_open
+  behavior       bpf.sleepable  + yes
+v5.11 → v5.12
+  behavior       bpf.skips[lsm/]
+                 - never: __bpf_prog_enter has no recursion guard at this ref
+                 + may be skipped, when this program is already running on the CPU: ...
+```
+
+`--refs` takes refs and ranges of releases: `v6.1..v6.6` is every release
+in between (`-rc` tags left out), `v6.1..` runs to the last one, and
+`v6.1..master` adds master. Narrowing a range finds the release that made a
+change. `--only` keeps some classes. Each ref is read once and then cached; a
+tracepoint reads ~600 headers per ref the first time, so keep its ranges
+short.
+
 ### `graph <SYSCALL|FUNCTION>`
 
 Two columns: the kernel's path down the left, each function with its
@@ -193,6 +234,29 @@ issue table) are not followed; the order is the code's, so branches that
 exclude each other (`O_TMPFILE`, `O_PATH`, the usual open) follow one
 another; any function not inline also takes `fentry`/`fexit`, which are not
 drawn. See also [openat](docs/img/openat.svg), a longer path.
+
+## Skipped programs
+
+The kernel skips some programs without running them, and counts a miss.
+Every `doc` (`lsm`, `tp_btf`, `fn`, `struct_ops`, `prog`) has a **Skipped**
+section, one row per kind of section, read from the code running that kind at
+the ref (`kernel/trace/bpf_trace.c`, `kernel/bpf/trampoline.c`,
+`include/linux/bpf_verifier.h`, `kernel/kprobes.c`). Each row says when the
+program is skipped, where a running system counts the misses
+(`bpftool prog show`: `recursion_misses`, `kprobe_profile`), and the source
+line deciding it:
+
+| Sections | Skipped when (master) |
+|---|---|
+| `kprobe/`, `tp/`, `uprobe/` | another kprobe, `tp/` or perf_event BPF program already runs on the CPU (`bpf_prog_active`) |
+| `fentry/`, `fexit/`, `fmod_ret/`, `tp_btf/`, `raw_tp/` | the same program already runs on the CPU (it fired again from inside itself) |
+| `kretprobe/` | more threads are inside the function at once than its instances (`maxactive`): this one is load |
+| `lsm/`, `lsm.s/` | never since v6.2 (`bpf_prog_check_recur`); before, as fentry |
+| cgroup, XDP, tc, socket, netfilter | never |
+
+`graph` marks such hooks `⤼`. Enforce on hooks that are never skipped.
+Faultable (`tp_btf.s/`, `lsm.s/`) is a different property: the program may
+sleep and fault in user memory, and that doesn't make the kernel skip it.
 
 ## TOCTOU
 
@@ -279,10 +343,10 @@ build in this repository.
 
 | Code | |
 |---|---|
-| 0 | done |
+| 0 | done (`drift`: whether it drifted or not) |
 | 1 | error (cache, file, unexpected kernel source layout) |
 | 2 | invalid usage |
-| 3 | not found: no such hook, tracepoint, function, struct_ops or program type, syscall, ref or file at that ref; with `graph --hook`, no such hook on the path |
+| 3 | not found: no such hook, tracepoint, function, struct_ops or program type, syscall, ref or file at that ref; with `graph --hook`, no such hook on the path; with `drift`, at none of the refs |
 | 4 | GitHub unreachable, rate limited, a token needed or an unexpected response |
 
 ## Build

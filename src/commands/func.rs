@@ -343,6 +343,25 @@ pub(super) fn describe(
         });
     }
 
+    let skips = {
+        use crate::kernel::skips::Runner;
+        let allowed = |prefix: &str| {
+            attach
+                .iter()
+                .any(|point| point.allowed && point.section.starts_with(prefix))
+        };
+        let mut runners = Vec::new();
+        if allowed("fentry/") {
+            runners.push(Runner::Trampoline);
+        }
+        if allowed("fentry.s/") {
+            runners.push(Runner::TrampolineSleepable);
+        }
+        if allowed("kprobe/") || allowed("ksyscall/") {
+            runners.extend([Runner::TraceCall, Runner::Kretprobe]);
+        }
+        super::skips(source, &runners)?
+    };
     let args = parameters(&found.def);
     let start = vec![(found.path.clone(), found.text.clone())];
     let types = types::resolve(source, arch, start, &c::named_types(&args));
@@ -392,6 +411,7 @@ pub(super) fn describe(
             .collect(),
         error_injection: facts.error_injection.clone(),
         attach,
+        skips,
         toctou,
         types,
         references: vec![

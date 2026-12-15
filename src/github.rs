@@ -541,6 +541,42 @@ impl Source {
         Ok(paths)
     }
 
+    /// The release tags of torvalds/linux (`v6.1`, not `v6.1-rc1`), oldest
+    /// first. One request; cached a day.
+    pub fn releases(&self) -> Result<Vec<String>> {
+        let cached = self
+            .cache
+            .as_ref()
+            .and_then(|dir| dir.parent())
+            .map(|dir| dir.join(".tags"));
+        if let Some(file) = &cached
+            && !self.refresh
+            && age(file).is_some_and(|age| self.offline || age < SEARCH_FRESH)
+            && let Some(text) = read_cache(file)
+        {
+            return Ok(text.lines().map(str::to_owned).collect());
+        }
+        output::status(self.quiet, format_args!("listing the tags of {REPO}"));
+        let json = self
+            .get_json(&format!("{API}/repos/{REPO}/git/matching-refs/tags/v"))?
+            .unwrap_or_default();
+        let mut tags: Vec<(Vec<u32>, String)> = json
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["ref"].as_str()?.strip_prefix("refs/tags/"))
+            .filter_map(|tag| Some((release_key(tag)?, tag.to_owned())))
+            .collect();
+        tags.sort();
+        let tags: Vec<String> = tags.into_iter().map(|(_, tag)| tag).collect();
+        if let Some(file) = &cached
+            && !tags.is_empty()
+        {
+            write_cache(file, &tags.join("\n"));
+        }
+        Ok(tags)
+    }
+
     /// The page of `path` at line `line` on github.com.
     pub fn blob_url(&self, path: &str, line: Option<usize>) -> String {
         let mut url = format!("https://github.com/{REPO}/blob/{}/{path}", self.git_ref);
@@ -883,6 +919,15 @@ fn api_message(response: &mut ureq::http::Response<ureq::Body>) -> String {
         .ok()
         .and_then(|value| value.get("message")?.as_str().map(str::to_owned))
         .unwrap_or(body)
+}
+
+/// The version of a release tag, to sort by: `v2.6.11` is `[2, 6, 11]`;
+/// `None` for `-rc` tags and others.
+pub fn release_key(tag: &str) -> Option<Vec<u32>> {
+    tag.strip_prefix('v')?
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect()
 }
 
 pub fn is_immutable(git_ref: &str) -> bool {

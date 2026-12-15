@@ -219,6 +219,7 @@ impl Hooks {
                         .then(|| format!("lsm.s/{}", hook.name)),
                     note: disabled.then(|| "not attachable by BPF".to_owned()),
                     user_memory: user_memory(&hook.name, &hook.args),
+                    skipped: None,
                 };
                 (hook.name.clone(), point)
             })
@@ -238,6 +239,7 @@ impl Hooks {
                     sleepable: tp.faultable.then(|| format!("tp_btf.s/{}", tp.name)),
                     note: Some(note),
                     user_memory: user_memory(&tp.name, &tp.args),
+                    skipped: None,
                 };
                 (tp.name, point)
             })
@@ -289,6 +291,7 @@ impl Hooks {
             sleepable: None,
             note: Some(notes.join("; ")),
             user_memory: Vec::new(),
+            skipped: None,
         })
     }
 
@@ -806,6 +809,7 @@ pub fn graph(source: &Source, arch: &str, args: &GraphArgs, output: &Output) -> 
         ),
     );
     graph.explore(root, &hooks, args)?;
+    mark_skipped(&mut graph)?;
     let read = graph.nodes.len();
     output::status(
         output.quiet(),
@@ -837,6 +841,35 @@ pub fn graph(source: &Source, arch: &str, args: &GraphArgs, output: &Output) -> 
     Ok(graph)
 }
 
+/// Marks the hooks whose programs the kernel may skip, by how their kind
+/// is run at the ref (`kernel/skips.rs`).
+fn mark_skipped(graph: &mut Graph) -> Result<()> {
+    use crate::kernel::skips::Runner;
+    let sources = super::skip_sources(graph.source)?;
+    let mut rules: HashMap<&'static str, Option<String>> = HashMap::new();
+    for node in &mut graph.nodes {
+        for (_, step) in &mut node.steps {
+            let Step::Hook(hook) = step else { continue };
+            let rule = rules.entry(hook.kind).or_insert_with(|| {
+                let runner = Runner::of_kind(hook.kind)?;
+                let skip = sources.skip(runner);
+                skip.skipped.then(|| {
+                    match runner {
+                        Runner::TraceCall => {
+                            "may be skipped: another BPF program running on the CPU"
+                        }
+                        Runner::Kretprobe => "may miss returns: more threads in it than maxactive",
+                        _ => "may be skipped: if it fires again from inside itself",
+                    }
+                    .to_owned()
+                })
+            });
+            hook.skipped = rule.clone();
+        }
+    }
+    Ok(())
+}
+
 /// The attach points of the root itself, as hooks before and after its
 /// body, in the order they run: for a syscall, those of every syscall
 /// (`tp_btf/sys_enter`), of this one (`tp/syscalls/sys_enter_openat`) and of
@@ -849,6 +882,7 @@ fn root_hooks(graph: &mut Graph, root: usize, syscall: Option<&str>, hooks: &Hoo
         sleepable: None,
         note: (!note.is_empty()).then(|| note.to_owned()),
         user_memory: Vec::new(),
+        skipped: None,
     };
     // what the syscall, or function, is handed in user memory: every hook
     // seeing its arguments sees those pointers

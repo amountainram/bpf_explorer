@@ -174,6 +174,21 @@ Can deny: `returns_type == "int"` and `bpf.status` is `yes` or `sleepable`.
 - `attach_points`: the `doc` command for the type's attach points
   (`bpf_explorer doc fn vfs_unlink`), if there is one.
 
+### `skips` (in `doc fn`, `struct_ops`, `prog`; `bpf.skips` in `doc lsm`, `tp_btf`)
+
+```json
+[{"sections": "kprobe/ tp/ uprobe/", "skipped": true,
+  "when": "when another kprobe, tp/ or perf_event BPF program is already running on the CPU ...",
+  "counter": "bpftool prog show: recursion_misses; ...",
+  "defined": {"path": "kernel/trace/bpf_trace.c", "line": 119, "url": "..."}},
+ {"sections": "lsm/", "skipped": false,
+  "when": "never: bpf_prog_check_recur exempts LSM programs from the recursion guard", ...}]
+```
+Whether the kernel may skip a program without running it, per kind of
+section, read from the code that runs it at the ref. `counter`: where a
+running system shows the misses. Graph hooks carry `skipped` (a short
+reason) when the kernel may skip a program there.
+
 ### `toctou` (in `doc lsm`, `tp_btf`, `fn`, `struct_ops`)
 
 ```json
@@ -203,6 +218,33 @@ torvalds/linux"`. Per type:
 - `struct_ops`: `prototype` is `struct X: N ops`, `members` the op names, and
   `changes` names the ops added and removed.
 - `prog`: `prototype` is the context and `bpf` the sections.
+
+### `drift <lsm|tp_btf|fn|struct_ops|prog> <NAME> [--refs R1,R2|A..B] [--only CLASSES]`
+
+```json
+{"name": "file_open", "kind": "lsm", "arch": null,
+ "refs": [{"git_ref": "v6.1", "present": true, "note": null},
+          {"git_ref": "v6.6", "present": true, "note": null}],
+ "steps": [{"from": "v6.1", "to": "v6.6", "changes": [
+   {"class": "behavior", "field": "bpf.skips[lsm/]",
+    "before": "may be skipped, when ...", "after": "never: bpf_prog_check_recur exempts ..."},
+   {"class": "behavior", "field": "bpf.trusted_args", "before": null, "after": "yes"},
+   {"class": "types", "field": "types[struct file].definition",
+    "before": null, "after": null, "diff": ["- \tstruct path f_path;", "+ ..."]},
+   {"class": "location", "field": "doc.location.path",
+    "before": "include/linux/lsm_hooks.h", "after": "security/security.c"}]}]}
+```
+The doc of `doc <TYPE> <NAME> -o json` at each ref, compared with the previous
+ref's; `url`, `line`, `git_ref`, `arch`, `references`, `program` and `verdict`
+are left out. `field` is a path into that JSON; a list element is named by its
+key (`args[file]`, `ops`, `bpf.skips[lsm/]`): one added or removed has
+`before` or `after` null and is summarized (`b: int`, `op: prototype`). Long
+texts have `diff` (`- `/`+ ` lines, whitespace ignored) and null
+`before`/`after`; re-wrapped doc prose is no change. A `presence` change has
+an empty `field`: `before` null when it appears, else `after` says why it is
+gone. Changes come behavior first. `--refs` ranges: `v6.1..v6.6` (releases,
+no `-rc`), `v6.1..` (to the last), `v6.1..master`; a range starting at a
+non-release is exit 2. Exit 3 when the name is at none of the refs.
 
 ### `graph <SYSCALL|FUNCTION> [--hook PATTERN] [--depth N] [--max-functions N] [--exclude PATHS] [--teardown]`
 

@@ -6,6 +6,7 @@ use crate::{
 };
 use std::fmt::Write as _;
 
+mod drift;
 mod graph;
 mod highlight;
 mod progs;
@@ -231,6 +232,7 @@ impl Render for HookDoc {
             highlight_c(program, 2, out);
         }
 
+        skips_human(&self.bpf.skips, out);
         toctou_human(&self.toctou, out);
         types_human(&self.types, out);
         references_human(&self.references, out);
@@ -338,6 +340,7 @@ impl Render for HookDoc {
         }
         out.push('\n');
 
+        skips_markdown(&self.bpf.skips, out);
         toctou_markdown(&self.toctou, out);
         types_markdown(&self.types, out);
         references_markdown(&self.references, out);
@@ -497,6 +500,7 @@ impl Render for TracepointDoc {
             highlight_c(format, 2, out);
         }
 
+        skips_human(&self.bpf.skips, out);
         toctou_human(&self.toctou, out);
         types_human(&self.types, out);
         references_human(&self.references, out);
@@ -585,6 +589,7 @@ impl Render for TracepointDoc {
             );
         }
 
+        skips_markdown(&self.bpf.skips, out);
         toctou_markdown(&self.toctou, out);
         types_markdown(&self.types, out);
         references_markdown(&self.references, out);
@@ -748,6 +753,60 @@ impl Render for Availability {
 }
 
 /// Whether what a program reads is what the kernel uses.
+/// Whether the kernel may skip the programs, per kind of section.
+fn skips_human(skips: &[SkipDoc], out: &mut String) {
+    if skips.is_empty() {
+        return;
+    }
+    section(out, "Skipped");
+    for skip in skips {
+        let (answer, answer_style) = if skip.skipped {
+            ("may be skipped", style::WARNING)
+        } else {
+            ("never skipped", style::SUCCESS)
+        };
+        let _ = writeln!(
+            out,
+            "  {}  {}",
+            styled(style::CODE, skip.sections),
+            styled(answer_style, answer)
+        );
+        let when = skip.when.strip_prefix("never: ").unwrap_or(&skip.when);
+        for line in wrap(when, 74) {
+            let _ = writeln!(out, "    {line}");
+        }
+        let place = [
+            skip.counter.map(|counter| format!("misses: {counter}")),
+            skip.defined.as_ref().map(location),
+        ];
+        for text in place.into_iter().flatten() {
+            let _ = writeln!(out, "    {}", styled(style::LABEL, text));
+        }
+    }
+}
+
+fn skips_markdown(skips: &[SkipDoc], out: &mut String) {
+    if skips.is_empty() {
+        return;
+    }
+    out.push_str(
+        "## Skipped\n\nWhether the kernel may skip a program without running it.\n\n\
+         | Sections | Skipped | When | Misses | Decided in |\n|---|---|---|---|---|\n",
+    );
+    for skip in skips {
+        let _ = writeln!(
+            out,
+            "| `{}` | {} | {} | {} | {} |",
+            skip.sections,
+            if skip.skipped { "**may be**" } else { "no" },
+            escape(&skip.when),
+            skip.counter.map(escape).unwrap_or_default(),
+            skip.defined.as_ref().map(link).unwrap_or_default()
+        );
+    }
+    out.push('\n');
+}
+
 fn toctou_human(toctou: &Toctou, out: &mut String) {
     section(out, "TOCTOU");
     let verdict_style = if toctou.user_memory.is_empty() {

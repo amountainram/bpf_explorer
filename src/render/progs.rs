@@ -3,8 +3,8 @@
 
 use super::{
     code, escape, highlight_c, highlight_line, inline_human, inline_markdown, link, location,
-    references_human, references_markdown, section, toctou_human, toctou_markdown, types_human,
-    types_markdown, wrap,
+    references_human, references_markdown, section, skips_human, skips_markdown, toctou_human,
+    toctou_markdown, types_human, types_markdown, wrap,
 };
 use crate::{
     model::*,
@@ -217,6 +217,7 @@ impl Render for ProgDoc {
             );
         }
 
+        skips_human(&self.skips, out);
         if let Some(toctou) = self.toctou {
             section(out, "TOCTOU");
             paragraph_human(toctou, out);
@@ -286,6 +287,7 @@ impl Render for ProgDoc {
             }
             out.push('\n');
         }
+        skips_markdown(&self.skips, out);
         if let Some(toctou) = self.toctou {
             let _ = writeln!(out, "## TOCTOU\n\n{}\n", escape(toctou));
         }
@@ -427,6 +429,7 @@ impl Render for FunctionDoc {
             )
         );
 
+        skips_human(&self.skips, out);
         toctou_human(&self.toctou, out);
         types_human(&self.types, out);
         references_human(&self.references, out);
@@ -475,6 +478,7 @@ impl Render for FunctionDoc {
                  `bpftool btf dump file /sys/kernel/btf/vmlinux | grep -w {}`\n\n",
             self.name
         ));
+        skips_markdown(&self.skips, out);
         toctou_markdown(&self.toctou, out);
         types_markdown(&self.types, out);
         references_markdown(&self.references, out);
@@ -591,6 +595,7 @@ impl Render for StructOpsDoc {
             section(out, "Program");
             highlight_c(program, 2, out);
         }
+        skips_human(&self.skips, out);
         toctou_human(&self.toctou, out);
         references_human(&self.references, out);
     }
@@ -644,6 +649,7 @@ impl Render for StructOpsDoc {
         if let Some(program) = &self.program {
             let _ = writeln!(out, "## Program\n\n```c\n{program}\n```\n");
         }
+        skips_markdown(&self.skips, out);
         toctou_markdown(&self.toctou, out);
         references_markdown(&self.references, out);
     }

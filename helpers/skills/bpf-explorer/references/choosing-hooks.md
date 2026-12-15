@@ -31,6 +31,21 @@ The syscall-level points (`sys_enter`, `tp/syscalls/*`, `ksyscall`, `fentry`/
 `fmod_ret` on `__<abi>_sys_<name>`) are what `graph <syscall>` draws on the
 syscall's own box.
 
+## Skipped programs
+
+The kernel may skip a program without running it, and count a miss. `doc ...`
+→ `skips` says when, at the ref. Rank a hook that is never skipped above one
+that may be, for enforcement always and for a monitor that must not miss
+events:
+- kprobe, `tp/` and uprobe programs are skipped while another of them runs
+  on the CPU. A program in an attacker-reachable path can be blinded by
+  triggering a kprobe'd function from inside another BPF program.
+- kretprobes miss returns under load: more threads inside the function than
+  `maxactive`. fexit has no such limit.
+- fentry/fexit/`tp_btf` are skipped only on recursion of the same program.
+- LSM programs are never skipped since v6.2. On v6.1 and older they are
+  guarded like fentry: say so when the targets include them.
+
 ## TOCTOU: three races to tell apart
 
 ### 1. User memory (the tool flags it)

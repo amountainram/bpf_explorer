@@ -137,6 +137,23 @@ pub struct BpfDoc {
     pub return_values: String,
     /// A program skeleton, in libbpf style.
     pub program: Option<String>,
+    /// Whether the kernel may skip the program, per kind of section.
+    pub skips: Vec<SkipDoc>,
+}
+
+/// Whether the kernel may skip a kind of program without running it (and
+/// count a miss), read from the code running it at the ref.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkipDoc {
+    /// `fentry/ fexit/ fmod_ret/`
+    pub sections: &'static str,
+    pub skipped: bool,
+    /// When, or why never.
+    pub when: String,
+    /// Where a running system shows the misses.
+    pub counter: Option<&'static str>,
+    /// The code deciding it.
+    pub defined: Option<Location>,
 }
 
 /// A type of the arguments, and its definition.
@@ -213,6 +230,8 @@ pub struct TracingDoc {
     pub alternatives: Vec<String>,
     pub return_values: &'static str,
     pub program: String,
+    /// Whether the kernel may skip the program, per kind of section.
+    pub skips: Vec<SkipDoc>,
 }
 
 /// `doc avail`: an LSM hook or tracepoint across kernel refs (and arches).
@@ -333,6 +352,9 @@ pub struct HookPoint {
     /// them races with the kernel's copy (TOCTOU).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub user_memory: Vec<String>,
+    /// When the kernel may skip a program there: `doc` says more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
 }
 
 /// How much was read to draw the graph.
@@ -411,6 +433,8 @@ pub struct FunctionDoc {
     pub error_injection: Option<String>,
     /// Each attach point, and whether the kernel takes it.
     pub attach: Vec<AttachPoint>,
+    /// Whether the kernel may skip a program there, per kind of section.
+    pub skips: Vec<SkipDoc>,
     pub toctou: Toctou,
     pub types: Vec<TypeDoc>,
     pub references: Vec<Link>,
@@ -461,6 +485,8 @@ pub struct StructOpsDoc {
     /// The other members: data the struct_ops map fills in.
     pub fields: Vec<FieldDoc>,
     pub program: Option<String>,
+    /// Whether the kernel may skip an op's program.
+    pub skips: Vec<SkipDoc>,
     pub toctou: Toctou,
     pub references: Vec<Link>,
 }
@@ -523,6 +549,8 @@ pub struct ProgDoc {
     pub return_codes: Vec<String>,
     /// A program can deny the operation or drop the packet.
     pub can_deny: Option<bool>,
+    /// Whether the kernel may skip the program, per kind of section.
+    pub skips: Vec<SkipDoc>,
     pub toctou: Option<&'static str>,
     /// The `doc` command documenting its attach points: `doc lsm`.
     pub attach_points: Option<String>,
@@ -541,4 +569,49 @@ pub struct SectionDoc {
     pub flags: Vec<String>,
     pub note: Option<String>,
     pub defined: Location,
+}
+
+/// `drift`: how the doc of an attach point changes across refs.
+#[derive(Debug, Serialize)]
+pub struct Drift {
+    pub name: String,
+    /// `lsm`, `tp_btf`, `fn`, `struct_ops`, `prog`
+    pub kind: &'static str,
+    /// For tracepoints: the arch read.
+    pub arch: Option<String>,
+    pub refs: Vec<DriftRef>,
+    /// From each ref to the next.
+    pub steps: Vec<DriftStep>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DriftRef {
+    pub git_ref: String,
+    pub present: bool,
+    /// Why it is not there.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DriftStep {
+    pub from: String,
+    pub to: String,
+    pub changes: Vec<DriftChange>,
+}
+
+/// A field changed, came or went.
+#[derive(Debug, Clone, Serialize)]
+pub struct DriftChange {
+    /// `behavior`, `documentation`, `types`, `location`, `presence`
+    pub class: &'static str,
+    /// `bpf.status`, `args[file].type`, `types[struct file].definition`
+    pub field: String,
+    /// `None`: it came.
+    pub before: Option<String>,
+    /// `None`: it went.
+    pub after: Option<String>,
+    /// For long texts, instead of before and after: the lines removed
+    /// (`- `) and added (`+ `).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<String>,
 }

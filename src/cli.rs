@@ -163,10 +163,45 @@ pub enum Command {
     #[command(after_help = GRAPH_HELP)]
     Graph(GraphArgs),
 
+    /// How the documentation and behavior of an attach point drift across
+    /// kernel refs: what changed in its doc from each ref to the next,
+    /// sorted into behavior, documentation, types, location and presence
+    #[command(after_help = DRIFT_HELP)]
+    Drift(DriftArgs),
+
     /// Shell completion, for bash and zsh
     #[command(subcommand)]
     Completions(CompletionsCommand),
 }
+
+const DRIFT_HELP: &str = "\
+Examples:
+  bpf_explorer drift lsm file_open                         # the LTS kernels and master
+  bpf_explorer drift lsm bpf_token_create --refs v6.8..v6.12
+  bpf_explorer drift fn vfs_unlink --refs v5.10..v6.6,master --only behavior
+  bpf_explorer drift struct_ops sched_ext_ops --refs v6.12..master -o json
+  bpf_explorer drift prog sk_lookup --refs v5.9,v6.1,master
+
+The whole doc of the attach point (`doc <TYPE> <NAME>`) is built at each ref
+and compared with the previous ref's, field by field. Line numbers, URLs and
+the generated program skeletons are left out. The classes:
+
+  behavior       what a program sees or can do: prototype, arguments, BPF
+                 status, sections, sleepable, attach allowed, skips, record
+  documentation  the kernel-doc and comments
+  types          the definitions of the structs it is handed
+  location       the file it is declared in
+  presence       not there at a ref, or there again
+
+A range (v6.1..v6.6) is every release between the two, -rc tags left out;
+v6.1.. runs to the last release. Each ref is read once, then cached.
+Tracepoints read ~600 headers per ref the first time: keep their ranges short.
+
+Exit codes:
+  0  done, whether it drifted or not
+  2  usage (a range starting at something not a release)
+  3  the type or name is nowhere in the refs
+  4  GitHub unreachable, rate limited, or a token needed";
 
 const GRAPH_HELP: &str = "\
 Examples:
@@ -452,6 +487,60 @@ pub struct TpBtfArgs {
     /// btf_trace_sched_switch, sched/sched_switch)
     #[arg(value_name = "TRACEPOINT", add = ArgValueCompleter::new(completers::tracepoints))]
     pub name: String,
+}
+
+/// What `drift` sorts a change into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DriftClass {
+    /// What a program sees or can do
+    Behavior,
+    /// The kernel-doc and comments
+    #[value(alias = "docs")]
+    Documentation,
+    /// The definitions of the structs it is handed
+    Types,
+    /// The file it is declared in
+    Location,
+    /// Not there at a ref, or there again
+    Presence,
+}
+
+impl DriftClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Behavior => "behavior",
+            Self::Documentation => "documentation",
+            Self::Types => "types",
+            Self::Location => "location",
+            Self::Presence => "presence",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct DriftArgs {
+    /// The kind of attach point
+    #[arg(value_name = "TYPE")]
+    pub ty: ProgType,
+
+    /// Its name, as `doc <TYPE>` takes it
+    #[arg(value_name = "NAME", add = ArgValueCompleter::new(completers::drift_names))]
+    pub name: String,
+
+    /// The kernel refs, oldest first: comma-separated refs and ranges of
+    /// releases (v6.1..v6.6, v6.1..)
+    #[arg(
+        long,
+        value_name = "REFS",
+        value_delimiter = ',',
+        default_value = DEFAULT_REFS,
+        add = ArgValueCompleter::new(completers::refs)
+    )]
+    pub refs: Vec<String>,
+
+    /// Only these classes of change, comma-separated
+    #[arg(long, value_name = "CLASSES", value_delimiter = ',')]
+    pub only: Vec<DriftClass>,
 }
 
 #[derive(Debug, Args)]

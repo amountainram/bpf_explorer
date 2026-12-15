@@ -59,6 +59,8 @@ expect 2 empty "$bin" -o svg doc ls
 expect 2 empty "$bin" doc ls -d
 expect 2 empty "$bin" doc struct_ops
 expect 2 empty "$bin" doc ls --type fn
+expect 2 empty "$bin" drift lsm
+expect 2 empty "$bin" drift nope file_open
 expect 2 empty "$bin" completions script fish
 endgroup
 

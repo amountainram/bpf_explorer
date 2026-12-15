@@ -37,6 +37,8 @@ pub struct Scope {
     /// `--arch`, else `BPF_EXPLORER_ARCH`, else this machine's; the
     /// kernel's name.
     pub arch: String,
+    /// `drift <TYPE>`: the type, whose names complete NAME.
+    pub drift_type: Option<String>,
 }
 
 impl Scope {
@@ -46,6 +48,11 @@ impl Scope {
         let words: Vec<_> = words.iter().map(|word| word.to_string_lossy()).collect();
         let mut git_ref = None;
         let mut arch = None;
+        let drift_type = words
+            .iter()
+            .position(|word| word == "drift")
+            .and_then(|at| words[at + 1..].iter().find(|word| !word.starts_with('-')))
+            .map(|word| word.to_string());
         for (index, word) in words.iter().enumerate() {
             let next = || words.get(index + 1).map(|next| next.to_string());
             match word.split_once('=') {
@@ -69,6 +76,7 @@ impl Scope {
         Self {
             git_ref,
             arch: crate::cli::kernel_arch(&arch),
+            drift_type,
         }
     }
 
@@ -194,7 +202,7 @@ mod tests {
     #[test]
     fn completes_commands() {
         let commands = values("bpf_explorer ");
-        for command in ["doc", "graph", "completions"] {
+        for command in ["doc", "graph", "drift", "completions"] {
             assert!(
                 commands.contains(&command.to_owned()),
                 "{command}: {commands:?}"

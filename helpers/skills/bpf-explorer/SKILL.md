@@ -63,6 +63,15 @@ the function with code search, which needs a token and searches master: a
 function renamed since (`do_unlinkat` is `filename_unlinkat` on master) exits
 3. Try the old ref's name with `--ref`, or `doc ls --type fn <file>`.
 
+From any `doc`, read `skips` (`bpf.skips` in `lsm`/`tp_btf`): whether the
+kernel may skip the program without running it, and when. This is read at the
+ref: kprobe/`tp/` when another BPF program already runs on the CPU, fentry and
+`tp_btf` on recursion, kretprobe when more threads are in the function than
+`maxactive`, LSM never since v6.2 (but as fentry before). A monitor that may
+be skipped can be blinded; an enforcer must not be. Faultable/sleepable
+(`tp_btf.s`, `lsm.s`) is a different property: it means the program may sleep,
+not that it may be skipped. In `graph`, `⤼` marks such hooks.
+
 From `doc prog`, read `context` (what the program gets) and `sections` (the
 `SEC()` names and attach types libbpf has at that ref). `return_values`,
 `can_deny` and `toctou` are hand-written from the kernel docs per type,
@@ -90,6 +99,21 @@ one signature breaks (BTF) or misreads arguments on the other. LSM hooks are
 arch-independent; tracepoints can be arch-specific (`kvm_exit` differs on x86
 and arm64), so pass `--arches` for them. Exactness of a release: tags are
 `vX.Y` (`v6.6`), not `vX.Y.Z` stable releases (those live in another repo).
+
+What changed beyond the prototype, and in which release:
+
+```sh
+bpf_explorer -q drift lsm file_open --only behavior -o json
+bpf_explorer -q drift lsm file_open --refs v5.10..v5.15 --only behavior   # which release
+bpf_explorer -q drift fn vfs_unlink --refs v6.1,v6.6
+```
+
+`steps`, from each ref to the next, hold `changes`: `class` (`behavior`,
+`documentation`, `types`, `location`, `presence`), `field` (`bpf.status`,
+`args`, `bpf.skips[lsm/]`, `types[struct file].definition`), `before`/`after`
+(null: it came, or went) or `diff` (`- `/`+ ` lines). Behavior changes are the
+ones to report: sleepable or not, sections, attach kinds allowed, skips,
+arguments. A range (`v6.1..v6.6`) narrows a change to its release.
 
 ## 3. Is a hook on a syscall's path, and how is it reached?
 

@@ -74,6 +74,8 @@ try {
     Expect 2 empty @('doc', 'ls', '-d')
     Expect 2 empty @('doc', 'struct_ops')
     Expect 2 empty @('doc', 'ls', '--type', 'fn')
+    Expect 2 empty @('drift', 'lsm')
+    Expect 2 empty @('drift', 'nope', 'file_open')
     Expect 2 empty @('completions', 'script', 'fish')
     Close-Group
 

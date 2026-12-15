@@ -199,6 +199,15 @@ pub(super) fn describe(source: &Source, arch: &str, name: &str) -> Result<HookDo
         })
         .collect();
 
+    let bpf = bpf_doc(&lsm, hook);
+    let skips = {
+        use crate::kernel::skips::Runner;
+        let mut runners = vec![Runner::Lsm];
+        if bpf.sleepable == Some(true) {
+            runners.push(Runner::LsmSleepable);
+        }
+        super::skips(source, &runners)?
+    };
     let types = types::resolve(
         source,
         arch,
@@ -231,7 +240,7 @@ pub(super) fn describe(source: &Source, arch: &str, name: &str) -> Result<HookDo
                 url: source.blob_url(doc.path, Some(doc.line)),
             },
         }),
-        bpf: bpf_doc(&lsm, hook),
+        bpf: BpfDoc { skips, ..bpf },
         toctou: toctou(&hook.name, &hook.args, true),
         types,
         references: vec![
@@ -308,6 +317,7 @@ fn bpf_doc(lsm: &Lsm, hook: &Hook) -> BpfDoc {
         trusted_args,
         return_values,
         program,
+        skips: Vec::new(),
     }
 }
 

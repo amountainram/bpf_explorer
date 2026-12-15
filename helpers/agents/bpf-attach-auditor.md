@@ -39,7 +39,10 @@ edit files.
    `doc fn <name> --ref <ref> -o json` → `attach`: whether that kind is
    allowed there, and why (inline, `notrace`, `NOKPROBE_SYMBOL`, fmod_ret
    without `ALLOW_ERROR_INJECTION`, the verifier's deny lists). A disallowed
-   section is a load failure: a finding. The file is found by GitHub code
+   section is a load failure: a finding. `drift <type> <name> --refs
+   <targets> --only behavior` lists every other change between the targets
+   (sleepable, sections, attach kinds, skips, arguments); a range
+   (`v5.10..v5.15`) finds the release that made it. The file is found by GitHub code
    search, which indexes master only, then read at the ref: a function that
    moved files since shows "not defined in the files code search finds", so
    confirm a "missing" at an old ref by reading the file there before calling
@@ -57,10 +60,15 @@ edit files.
    `user_params`), any decision on pointed-to data is evadable: a finding.
    Decisions on names before resolution, and "it happened" inferred from a
    pre-operation hook, are findings too (see `references/choosing-hooks.md`).
-3. **Coverage**: for the syscalls the program means to cover, `graph
+3. **Skipped**: `doc ... -o json` → `skips` (`bpf.skips` for lsm/tp_btf) at
+   each target ref. A decision (deny, alert) on a program the kernel may skip
+   is a finding: kprobe/`tp/` behind another BPF program on the CPU,
+   kretprobe under load (`maxactive`), LSM before v6.2. Say how to see it:
+   the `counter` (`recursion_misses`, `kprobe_profile`).
+4. **Coverage**: for the syscalls the program means to cover, `graph
    <syscall> --hook <name>`. A syscall-level hook covers one syscall only:
    list the siblings it misses (`openat2`, `execveat`, io_uring).
-4. **Alternatives**: for each finding, a safer attach point, checked with the
+5. **Alternatives**: for each finding, a safer attach point, checked with the
    same commands.
 
 ## Report

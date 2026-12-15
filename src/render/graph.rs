@@ -350,6 +350,9 @@ fn hook_notes(hook: &HookPoint) -> Vec<String> {
     if let Some(sleepable) = &hook.sleepable {
         notes.push(format!("{sleepable} too"));
     }
+    if let Some(skipped) = &hook.skipped {
+        notes.push(format!("⤼ {skipped}"));
+    }
     notes.extend(hook.note.clone());
     notes
 }
@@ -378,7 +381,11 @@ fn summary(graph: &CallGraph) -> String {
 }
 
 /// The marks of the TOCTOU analysis, under the swatches of the legend.
-const LEGEND_MARKS: [&str; 2] = ["⚠ reads user memory: TOCTOU", "⇣ user memory copied in"];
+const LEGEND_MARKS: [&str; 3] = [
+    "⚠ reads user memory: TOCTOU",
+    "⇣ user memory copied in",
+    "⤼ the kernel may skip the program",
+];
 
 const LEGEND: [(&str, &str); 3] = [
     ("fn", "kernel code path"),
@@ -477,11 +484,12 @@ impl Render for CallGraph {
         let _ = writeln!(
             out,
             "\n{} can deny the call  {} observes  {} reads user memory (TOCTOU)  \
-             {} user memory copied in",
+             {} user memory copied in  {} the kernel may skip the program",
             styled(style::DENY, "◆"),
             styled(style::OBSERVE, "◇"),
             styled(style::WARNING, "⚠"),
             styled(style::WARNING, "⇣"),
+            styled(style::WARNING, "⤼"),
         );
         let _ = writeln!(out, "{}", styled(style::LABEL, summary(self)));
     }
@@ -608,7 +616,7 @@ const MARGIN: f64 = 24.0;
 /// The width of a character of the monospace font, at 13px and 11px.
 const CHAR: f64 = 7.9;
 const SMALL_CHAR: f64 = 6.7;
-const HEADER: f64 = 116.0;
+const HEADER: f64 = 134.0;
 
 /// A box's width for its two lines.
 fn width(title: &str, subtitle: &str) -> f64 {
@@ -903,6 +911,7 @@ mod tests {
             sleepable: None,
             note: None,
             user_memory: Vec::new(),
+            skipped: None,
         })
     }
 

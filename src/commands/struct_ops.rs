@@ -327,6 +327,7 @@ pub(super) fn describe(
                 .collect()
         },
         program: program(&reg.reg.ty, &ops, ops_name.as_deref()),
+        skips: super::skips(source, &[crate::kernel::skips::Runner::StructOps])?,
         toctou,
         references: vec![
             Link {

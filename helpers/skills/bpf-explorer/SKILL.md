@@ -1,0 +1,134 @@
+---
+name: bpf-explorer
+description: Answer questions about Linux BPF attach points (LSM hooks, BTF tracepoints, syscall entry/exit, fentry/fexit) from the kernel sources with the bpf_explorer CLI. It browses hooks and tracepoints and reads their docs, arguments and types. It checks whether a hook or tracepoint exists, and with which prototype, across kernel versions and arches. It shows whether, and through which calls, a hook fires on a syscall's path. It picks the best hook for a monitoring or enforcement task, telling TOCTOU-prone hooks (user memory, names before resolution) from safe ones. Use for "which LSM hook for X", "is tracepoint Y on 5.15/arm64", "does openat reach file_open", "is sys_enter TOCTOU-safe", "best hook to block/observe Z".
+---
+
+# bpf_explorer
+
+`bpf_explorer` reads torvalds/linux at any ref (tag, branch, commit) through
+the GitHub API, caches it, and answers from the sources, not from memory. Use
+it instead of recalling hook names or prototypes: they change between kernels.
+
+## Running it
+
+- The binary: `bpf_explorer` if on PATH, else `cargo run --release -q --` from
+  the repository (or `target/release/bpf_explorer` after `cargo build --release`).
+- Always pass `-q` (no status lines) and `-o json` when you parse; the human
+  output is for showing the user. stdout carries only data, stderr the rest.
+- Global flags: `--ref v6.6` (alias `-t`, default master), `--arch arm64`
+  (default: this machine's), `-f FILE` to write the output to a file.
+- A GitHub token makes it fast and needed for big reads: it uses `gh auth
+  token` or `GITHUB_TOKEN`. Without one, exit code 4 says so; tell the user to
+  run `gh auth login`.
+- First reads of a ref are slow (tracepoints: ~600 headers, 20-40 s; `graph`:
+  1000-2500 files); then cached. Run long ones once, then query the cache.
+- Exit codes: 0 done, 2 usage, 3 not found (hook, ref, function, or with
+  `graph --hook`, not on the path), 4 GitHub (network, rate limit, token).
+  A 3 is an answer, not a failure: report it.
+
+Full command and JSON reference: [references/cli.md](references/cli.md).
+
+## 1. Browse
+
+```sh
+bpf_explorer -q doc ls                                  # program types documented
+bpf_explorer -q doc ls --type lsm 'inode_*xattr'        # LSM hooks matching a glob
+bpf_explorer -q doc ls --type tp_btf sched -d           # match the docs too (-d)
+bpf_explorer -q doc lsm file_open -o json               # one hook: prototype, docs, BPF, TOCTOU, types
+bpf_explorer -q doc tp_btf sched_switch -o json         # one tracepoint: args, record, format, TOCTOU
+```
+
+Names are forgiving: `lsm/file_open`, `security_file_open`, `bpf_lsm_file_open`
+all mean `file_open`; `tp_btf/x`, `btf_trace_x`, `sched/x` mean tracepoint `x`.
+A wrong name exits 3 with "did you mean" suggestions on stderr.
+
+From `doc lsm`, read: `bpf.status` (`yes`, `sleepable`, `disabled`: the verifier
+refuses it, `unavailable`: no BPF LSM at that ref), `returns_type` (`int` can
+deny, `void` only observes), `args` with their kernel-doc, `types` (struct
+definitions of the arguments), `toctou`, `config` (the CONFIG it needs).
+
+## 2. Availability across kernels and arches
+
+```sh
+bpf_explorer -q doc avail --type lsm bpf_token_create -o json
+bpf_explorer -q doc avail --type lsm file_open --refs v5.10,v6.1,v6.12,master
+bpf_explorer -q doc avail --type tp_btf kvm_exit --arches x86,arm64 --refs v6.1,master
+```
+
+Default refs: the maintained LTS kernels and master (`v5.10,v5.15,v6.1,v6.6,
+v6.12,master`); pass the user's target kernels when known, oldest first. Each
+row: `available`, `bpf` status, `prototype`, `defined`, `note` (config, tp/
+event, or why absent: no such ref, no BPF LSM before v5.7, no such arch).
+`changes` lists, ref to ref: added, removed, prototype or BPF status changed.
+
+Report a changed prototype as a portability issue: a program written against
+one signature breaks (BTF) or misreads arguments on the other. LSM hooks are
+arch-independent; tracepoints can be arch-specific (`kvm_exit` differs on x86
+and arm64), so pass `--arches` for them. Exactness of a release: tags are
+`vX.Y` (`v6.6`), not `vX.Y.Z` stable releases (those live in another repo).
+
+## 3. Is a hook on a syscall's path, and how is it reached?
+
+```sh
+bpf_explorer -q graph execve --hook bprm_check          # exit 0: the path to it
+bpf_explorer -q graph openat --hook bprm_check          # exit 3: not on the path
+bpf_explorer -q graph connect -o json                   # the whole path, all hooks
+bpf_explorer -q graph openat -o svg -f openat.svg       # a picture for the user
+```
+
+`graph` follows the calls of the syscall's definition (`SYSCALL_DEFINEn`) in
+code order, keeping only what leads to hooks. `--hook PATTERN` (substring or
+glob of `lsm/file_open` or `file_open`) keeps the paths to the matching hooks
+only, and exits 3 when there is none. Any kernel function works as the start
+too (`graph do_dentry_open`).
+
+Reading the human output: the left column is the kernel path in execution
+order, the right column the hooks each function runs (`◆` can deny, `◇`
+observes). Arrows name the functions in between ("via a → b", "back in x").
+`⇣ getname: user memory copied in` marks where user data enters the kernel;
+`⚠ __user filename` marks functions still handed user pointers; `⚠ TOCTOU` on
+a hook means its arguments point to user memory.
+
+What a "no" means, say it: it is static analysis of direct calls. Function
+pointers are not followed (`f_op->open`, `sock->ops->connect`, binfmt
+handlers, io_uring's opcode table), nor `--exclude` dirs (default: mm/, lib/,
+arch/, drivers/, kernel/sched/, ... the infrastructure), nor past `--depth`
+(12). A hook behind a function pointer is a "not found by this tool", not a
+"never". When it matters, rerun with `--exclude ''` or a larger `--depth`, or
+start `graph` at the function behind the pointer (`graph inet_stream_connect`).
+Branches are all shown: the path through `O_TMPFILE` and `O_PATH` code is
+there along with the common one.
+
+## 4. Choose the best hook for a task
+
+Follow [references/choosing-hooks.md](references/choosing-hooks.md): it holds
+the kinds of attach points, the TOCTOU classes, and the procedure. In short:
+
+1. Pin the task down: observe or enforce (deny)? What data must the program
+   see? Which kernels and arches must it run on? Ask if it changes the answer.
+2. Find candidates: `doc ls --type lsm <word> -d`, `doc ls --type tp_btf
+   <word> -d`, and `graph <syscall>` for the syscalls involved.
+3. For each: `doc lsm|tp_btf <name> -o json`: can it deny, is it attachable,
+   sleepable, what objects does it get, its `toctou` verdict.
+4. On the path? `graph <syscall> --hook <name>` for every syscall that can
+   cause the event (open: open, openat, openat2, creat, io_uring...).
+5. Available on the targets? `doc avail --type ... <name> --refs ...`.
+6. Rank and report: the recommendation, why, its TOCTOU standing, the
+   availability table, alternatives, and caveats (CONFIG, `lsm=` boot
+   parameter for BPF LSM, paths the tool cannot follow).
+
+The rule that settles most choices: decide on what the kernel acts on. Hooks
+handed user pointers (syscall entry: `tp_btf/sys_enter`,
+`tp/syscalls/sys_enter_*`, `ksyscall/*`, `fentry` on functions with `__user`
+parameters) race with the kernel's own copy, so they are fine for rough
+observation, never for security decisions. LSM hooks on resolved kernel objects
+(`file_open` on `struct file`, `bprm_check_security` on `struct linux_binprm`,
+`socket_connect` on the kernel copy of the address) see what the kernel uses.
+
+## Answering
+
+- Quote what the tool printed (prototype, status, rows), with the ref and arch
+  it was read at; link `defined.url` for the source line.
+- Say which commands you ran so the user can rerun them.
+- Show a `graph` picture only when asked, or for a path worth seeing: write it
+  with `-o svg -f <file>` and give the path.

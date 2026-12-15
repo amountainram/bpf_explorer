@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1067" height="964" viewBox="0 0 1067 964" role="img" aria-label="connect syscall: the BPF hooks on its path">
+<title>connect syscall: the BPF hooks on its path at master on x86</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="head" d="M2 1L8 5L2 9" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<style>
+  .bg { fill: #ffffff; }
+  text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #2c2c2a; }
+  .th { font-size: 13px; font-weight: 600; }
+  .ts { font-size: 11px; fill: #5f5e5a; }
+  .tw { font-size: 11px; fill: #a32d2d; font-weight: 600; }
+  .h1 { font-size: 16px; font-weight: 700; }
+  .fn rect { fill: #f1efe8; stroke: #888780; }
+  .again rect { stroke-dasharray: 4 3; }
+  .observe rect { fill: #eeedfe; stroke: #7f77dd; }
+  .observe text { fill: #26215c; } .observe .ts { fill: #534ab7; } .observe .tw { fill: #a32d2d; }
+  .deny rect { fill: #faece7; stroke: #d85a30; }
+  .deny text { fill: #4a1b0c; } .deny .ts { fill: #993c1d; } .deny .tw { fill: #a32d2d; }
+  .down, .arr { stroke: #888780; fill: none; stroke-width: 1; }
+  .arr { stroke-dasharray: 4 3; }
+  .head { stroke: #888780; }
+  a:hover rect { stroke-width: 1.6; }
+  @media (prefers-color-scheme: dark) {
+    .bg { fill: #1f1f1d; }
+    text { fill: #e8e6df; }
+    .ts { fill: #b4b2a9; }
+    .tw { fill: #f09595; }
+    .fn rect { fill: #3d3d3a; stroke: #6b6a66; }
+    .observe rect { fill: #3c3489; stroke: #7f77dd; }
+    .observe text { fill: #eeedfe; } .observe .ts { fill: #cecbf6; } .observe .tw { fill: #f7c1c1; }
+    .deny rect { fill: #712b13; stroke: #d85a30; }
+    .deny text { fill: #faece7; } .deny .ts { fill: #f5c4b3; } .deny .tw { fill: #f7c1c1; }
+    .down, .arr, .head { stroke: #888780; }
+  }
+</style>
+<rect class="bg" width="100%" height="100%"/>
+<text class="h1" x="24" y="34">connect syscall</text>
+<text class="ts" x="24" y="54">at master on x86</text>
+<g class="fn"><rect x="832.2" y="18.0" width="14" height="14" rx="3" stroke-width="0.8"/></g><text class="ts" x="854.2" y="25.0" dominant-baseline="central">kernel code path</text>
+<g class="observe"><rect x="832.2" y="40.0" width="14" height="14" rx="3" stroke-width="0.8"/></g><text class="ts" x="854.2" y="47.0" dominant-baseline="central">BPF hook, observes</text>
+<g class="deny"><rect x="832.2" y="62.0" width="14" height="14" rx="3" stroke-width="0.8"/></g><text class="ts" x="854.2" y="69.0" dominant-baseline="central">BPF hook, can deny the call</text>
+<text class="tw" x="839.2" y="85.0" text-anchor="middle" dominant-baseline="central">⚠</text><text class="ts" x="854.2" y="85.0" dominant-baseline="central">reads user memory: TOCTOU</text>
+<text class="tw" x="839.2" y="103.0" text-anchor="middle" dominant-baseline="central">⇣</text><text class="ts" x="854.2" y="103.0" dominant-baseline="central">user memory copied in</text>
+<g class="fn"><rect x="24.0" y="116.0" width="322.8" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="185.4" y="129.5" text-anchor="middle" dominant-baseline="central">user space</text><text class="ts" x="185.4" y="146.0" text-anchor="middle" dominant-baseline="central">connect()</text></g>
+<line class="down" x1="185.4" y1="160.0" x2="185.4" y2="186.0" marker-end="url(#arrow)"/>
+<a href="https://github.com/torvalds/linux/blob/master/net/socket.c#L2186" target="_blank"><g class="fn"><rect x="24.0" y="188.0" width="322.8" height="250.0" rx="7" stroke-width="0.8"/><text class="th" x="185.4" y="298.0" text-anchor="middle" dominant-baseline="central">sys_connect</text><text class="ts" x="185.4" y="314.5" text-anchor="middle" dominant-baseline="central">net/socket.c:2186</text><text class="tw" x="185.4" y="329.5" text-anchor="middle" dominant-baseline="central">⚠ __user uservaddr</text></g>
+</a>
+<line class="arr" x1="348.8" y1="209.0" x2="416.8" y2="209.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="188.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="201.5" text-anchor="middle" dominant-baseline="central">tp_btf/sys_enter</text><text class="tw" x="731.0" y="218.0" text-anchor="middle" dominant-baseline="central">⚠ TOCTOU: user memory uservaddr · tp_btf.s/sys_enter too · also tp/raw_syscalls/sys_enter</text></g>
+<line class="arr" x1="348.8" y1="261.0" x2="416.8" y2="261.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="240.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="253.5" text-anchor="middle" dominant-baseline="central">tp/syscalls/sys_enter_connect</text><text class="tw" x="731.0" y="270.0" text-anchor="middle" dominant-baseline="central">⚠ TOCTOU: user memory uservaddr · CONFIG_FTRACE_SYSCALLS</text></g>
+<line class="arr" x1="348.8" y1="313.0" x2="416.8" y2="313.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="292.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="305.5" text-anchor="middle" dominant-baseline="central">ksyscall/connect</text><text class="tw" x="731.0" y="322.0" text-anchor="middle" dominant-baseline="central">⚠ TOCTOU: user memory uservaddr · kprobe, the arguments</text></g>
+<line class="arr" x1="348.8" y1="365.0" x2="416.8" y2="365.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="344.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="357.5" text-anchor="middle" dominant-baseline="central">fentry/__x64_sys_connect</text><text class="tw" x="731.0" y="374.0" text-anchor="middle" dominant-baseline="central">⚠ TOCTOU: user memory uservaddr · struct pt_regs *</text></g>
+<line class="arr" x1="348.8" y1="417.0" x2="416.8" y2="417.0" marker-end="url(#arrow)"/>
+<g class="deny"><rect x="418.8" y="396.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="409.5" text-anchor="middle" dominant-baseline="central">fmod_ret/__x64_sys_connect</text><text class="tw" x="731.0" y="426.0" text-anchor="middle" dominant-baseline="central">⚠ TOCTOU: user memory uservaddr · can deny · returns an error, the body skipped</text></g>
+<line class="down" x1="185.4" y1="440.0" x2="185.4" y2="466.0" marker-end="url(#arrow)"/>
+<a href="https://github.com/torvalds/linux/blob/master/net/socket.c#L2170" target="_blank"><g class="fn"><rect x="24.0" y="468.0" width="322.8" height="72.0" rx="7" stroke-width="0.8"/><text class="th" x="185.4" y="481.5" text-anchor="middle" dominant-baseline="central">__sys_connect</text><text class="ts" x="185.4" y="498.0" text-anchor="middle" dominant-baseline="central">net/socket.c:2170</text><text class="tw" x="185.4" y="513.0" text-anchor="middle" dominant-baseline="central">⚠ __user uservaddr</text><text class="tw" x="185.4" y="528.0" text-anchor="middle" dominant-baseline="central">⇣ move_addr_to_kernel: user memory copied in</text></g>
+</a>
+<line class="down" x1="185.4" y1="542.0" x2="185.4" y2="568.0" marker-end="url(#arrow)"/>
+<text class="ts" x="197.4" y="555.0" dominant-baseline="central">via __sys_connect_file → connect_socket</text>
+<a href="https://github.com/torvalds/linux/blob/master/security/security.c#L4352" target="_blank"><g class="fn"><rect x="24.0" y="570.0" width="322.8" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="185.4" y="583.5" text-anchor="middle" dominant-baseline="central">security_socket_connect</text><text class="ts" x="185.4" y="600.0" text-anchor="middle" dominant-baseline="central">security/security.c:4352</text></g>
+</a>
+<line class="arr" x1="348.8" y1="591.0" x2="416.8" y2="591.0" marker-end="url(#arrow)"/>
+<g class="deny"><rect x="418.8" y="570.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="583.5" text-anchor="middle" dominant-baseline="central">lsm/socket_connect</text><text class="ts" x="731.0" y="600.0" text-anchor="middle" dominant-baseline="central">can deny · lsm.s/socket_connect too</text></g>
+<line class="down" x1="185.4" y1="614.0" x2="185.4" y2="640.0" marker-end="url(#arrow)"/>
+<a href="https://github.com/torvalds/linux/blob/master/net/socket.c#L2186" target="_blank"><g class="fn"><rect x="24.0" y="642.0" width="322.8" height="198.0" rx="7" stroke-width="0.8"/><text class="th" x="185.4" y="733.5" text-anchor="middle" dominant-baseline="central">sys_connect, after __sys_connect</text><text class="ts" x="185.4" y="750.0" text-anchor="middle" dominant-baseline="central">net/socket.c:2186</text></g>
+</a>
+<line class="arr" x1="348.8" y1="663.0" x2="416.8" y2="663.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="642.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="655.5" text-anchor="middle" dominant-baseline="central">fexit/__x64_sys_connect</text><text class="tw" x="731.0" y="672.0" text-anchor="middle" dominant-baseline="central">⚠ TOCTOU: user memory uservaddr · and the return value</text></g>
+<line class="arr" x1="348.8" y1="715.0" x2="416.8" y2="715.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="694.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="707.5" text-anchor="middle" dominant-baseline="central">kretsyscall/connect</text><text class="ts" x="731.0" y="724.0" text-anchor="middle" dominant-baseline="central">the return value</text></g>
+<line class="arr" x1="348.8" y1="767.0" x2="416.8" y2="767.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="746.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="759.5" text-anchor="middle" dominant-baseline="central">tp/syscalls/sys_exit_connect</text><text class="ts" x="731.0" y="776.0" text-anchor="middle" dominant-baseline="central">CONFIG_FTRACE_SYSCALLS</text></g>
+<line class="arr" x1="348.8" y1="819.0" x2="416.8" y2="819.0" marker-end="url(#arrow)"/>
+<g class="observe"><rect x="418.8" y="798.0" width="624.3" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="731.0" y="811.5" text-anchor="middle" dominant-baseline="central">tp_btf/sys_exit</text><text class="ts" x="731.0" y="828.0" text-anchor="middle" dominant-baseline="central">tp_btf.s/sys_exit too · also tp/raw_syscalls/sys_exit</text></g>
+<line class="down" x1="185.4" y1="842.0" x2="185.4" y2="868.0" marker-end="url(#arrow)"/>
+<g class="fn"><rect x="24.0" y="870.0" width="322.8" height="42.0" rx="7" stroke-width="0.8"/><text class="th" x="185.4" y="883.5" text-anchor="middle" dominant-baseline="central">user space</text><text class="ts" x="185.4" y="900.0" text-anchor="middle" dominant-baseline="central">gets the result</text></g>
+<text class="ts" x="24" y="942.0">10 hooks along 5 functions; any function not inline also takes fentry/fexit; function pointers and --exclude dirs not followed</text>
+</svg>

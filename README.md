@@ -1,0 +1,211 @@
+# bpf_explorer
+
+Documentation of BPF program types, read from the Linux sources
+([torvalds/linux](https://github.com/torvalds/linux) on GitHub) at any kernel
+ref and arch: the LSM hooks and tracepoints you can attach to, what they get,
+which kernels have them, where a syscall runs them, and which of them a
+program can be fooled at (TOCTOU: reading user memory the kernel copies later).
+
+```sh
+bpf_explorer doc ls --type lsm 'inode_*xattr'          # find hooks
+bpf_explorer doc lsm file_open --ref v6.12             # one hook, its types, a program
+bpf_explorer doc avail --type lsm bpf_token_create     # in which kernels, with which prototype
+bpf_explorer graph execve -o svg -f execve.svg         # the hooks on a syscall's path
+bpf_explorer graph execve --hook bprm_check            # is that hook on it? how?
+```
+
+Skills and agents for Claude Code that drive it, to pick the right hook for a
+task, are in [`helpers/`](#helpers-for-claude-code).
+
+![execve: the kernel path on the left, the BPF hooks it runs on the right](docs/img/execve.svg)
+
+## Commands
+
+| Command | What it prints |
+|---|---|
+| `doc ls` | the program types documented: `lsm` (BPF_PROG_TYPE_LSM), `tp_btf` (BPF_PROG_TYPE_TRACING) |
+| `doc ls --type lsm\|tp_btf [PATTERN] [-d]` | the LSM hooks or tracepoints, those containing PATTERN or matching it as a glob; `-d` searches their docs too |
+| `doc lsm <HOOK>` | one LSM hook, see below |
+| `doc tp_btf <TRACEPOINT>` | one tracepoint, see below |
+| `doc avail <NAME> --type lsm\|tp_btf` | whether a hook or tracepoint is there, and its prototype, across kernel refs and arches |
+| `graph <SYSCALL\|FUNCTION>` | the path of a syscall in the kernel, in the order it runs, and the BPF hooks on the way |
+| `completions script\|install [bash\|zsh]` | shell completion |
+
+### `doc lsm <HOOK>`
+
+The prototype, default return and config of the hook; its kernel-doc
+(description, parameters, returns); whether BPF can attach (sections,
+sleepable, trusted arguments, what the return value does); a libbpf program
+skeleton; its [TOCTOU](#toctou) standing; and the definition of every struct
+its arguments take, found by following the `#include`s.
+
+![doc lsm file_open](docs/img/doc_lsm_file_open.png)
+
+### `doc tp_btf <TRACEPOINT>`
+
+The prototype and the macro declaring it; whether it is a tracefs event too
+(so `tp/` and `raw_tp/` attach there) and faultable (`tp_btf.s/`); the event
+record (`TP_STRUCT__entry`) and format (`TP_printk`); a program skeleton; and
+the types of its arguments. The trace headers are found in the tree, for the
+`--arch` asked for.
+
+![doc tp_btf sched_switch](docs/img/doc_tp_btf_sched_switch.png)
+
+### `doc avail <NAME> --type lsm|tp_btf`
+
+One row per kernel ref (and per arch, for tracepoints): whether it is there,
+what BPF can do with it, its prototype ("same" when unchanged), the config it
+needs; then what changed from ref to ref. `--refs` defaults to the maintained
+LTS kernels and master (`v5.10,v5.15,v6.1,v6.6,v6.12,master`), `--arches` to
+`--arch`. A program built against one prototype misreads the arguments of
+another: this is where to look before supporting an older kernel.
+
+![doc avail bpf_token_create](docs/img/doc_avail.png)
+
+### `graph <SYSCALL|FUNCTION>`
+
+Two columns: the kernel's path down the left, each function with its
+`file:line` (linked to GitHub), and the hooks it runs on the right, purple
+when they observe, coral when a program there can deny the call. Only the
+functions running hooks get a box; those in between are named on the arrows
+("via a → b", "back in X"), and a function called again shows the hooks it
+runs again.
+
+A syscall also gets its own attach points, where they run:
+`tp_btf/sys_enter` and `sys_exit`, `tp/syscalls/sys_{enter,exit}_<name>`,
+`ksyscall`/`kretsyscall`, `fentry`/`fexit` on the arch's wrapper
+(`__x64_sys_openat`), and `fmod_ret` when the arch allows error injection.
+
+The user memory is followed along: `⚠ __user filename` on a function still
+handed user pointers, `⚠ TOCTOU` on a hook reading them, `⇣ getname: user
+memory copied in` where the kernel takes its own copy. A hook below a copy
+sees what the kernel uses; see [TOCTOU](#toctou) and the
+[connect](docs/img/connect.svg) path for a short example.
+
+`--hook PATTERN` keeps the paths to the matching hooks only (a substring or a
+glob of `lsm/file_open` or `file_open`), and exits 3 when none is on the path:
+
+```console
+$ bpf_explorer graph openat --hook bprm_check
+error: no hook matching "bprm_check" on the path of openat at master (393 functions read)
+```
+
+| Option | Default | |
+|---|---|---|
+| `--hook PATTERN` | | only the paths to these hooks; exit 3 if none |
+| `--depth N` | 12 | how many calls deep to follow |
+| `--max-functions N` | 2000 | how many functions to read at most |
+| `--exclude PATHS` | `mm/,lib/,arch/,drivers/,block/,init/,kernel/{locking,rcu,sched,time,irq,trace,printk,events}/,kernel/audit,kernel/workqueue` | path prefixes not followed into (`''` for none): infrastructure whose hooks would drown the syscall's own |
+| `--teardown` | off | follow the calls dropping references and freeing too (`path_put`, `kfree`, `*_release`) |
+
+How it reads the code: a called function is looked for in the caller's file,
+the headers it includes, then the `.c` files of the header declaring it
+(`security.h` → `security/security.c`); stubs of disabled configs are
+skipped. The syscall's own file is found with GitHub code search
+(`SYSCALL_DEFINEn(openat,`).
+
+Limits: function pointers (`f_op->open`, `sock->ops->connect`, io_uring's
+issue table) are not followed; the order is the code's, so branches that
+exclude each other (`O_TMPFILE`, `O_PATH`, the usual open) follow one
+another; any function not inline also takes `fentry`/`fexit`, which are not
+drawn. See also [openat](docs/img/openat.svg), a longer path.
+
+## TOCTOU
+
+A BPF program deciding on what a syscall points to (a path, an address, an
+argv) races with the process: another thread can change the bytes between the
+program's read and the kernel's copy, so what was checked is not what is used.
+`doc lsm` and `doc tp_btf` say, for each argument, whether it points to user
+memory (`__user` pointers, a syscall's raw registers, the `unsigned long arg`
+of ioctl/fcntl/prctl), and `graph` shows where the copies happen:
+
+![TOCTOU section of tp_btf sys_enter](docs/img/doc_toctou_sys_enter.png)
+
+The LSM hooks are handed kernel objects (`struct file`, `struct linux_binprm`,
+the kernel copy of a socket address): what the kernel acts on. Their state can
+still change after the hook, so decide on those objects, not on names read
+elsewhere.
+## Output
+
+- `-o human` (default), `-o markdown` (`md`), `-o json`; for `graph` also
+  `-o svg` and `-o mermaid`. `-f FILE` writes to a file.
+- The data goes to stdout, status and errors to stderr: `-q` silences status,
+  `-v`/`-vv`/`-vvv` turn logs on. Long human output goes through a pager on
+  a terminal (`--no-pager`).
+- Colours on a terminal only, `NO_COLOR` honoured; C snippets are
+  syntax-highlighted.
+
+## Kernel ref, arch, GitHub
+
+| Flag | Environment | |
+|---|---|---|
+| `-r, --ref` (`-t, --tag`) | `BPF_EXPLORER_REF` | a tag (`v6.12`), a branch or a commit; `master` by default |
+| `--arch` | `BPF_EXPLORER_ARCH` | which `arch/<arch>/` counts; this machine's by default, Rust or kernel names (`aarch64` or `arm64`) |
+| `--refresh` | | fetch everything again |
+| `--timeout SECS` | | how long to wait for GitHub, 30 by default |
+| | `BPF_EXPLORER_PAGER`, `PAGER` | the pager |
+| | `BPF_EXPLORER_LOG` | log filter, as `-v` |
+
+Files come from the GitHub API and are cached in
+`~/.cache/bpf_explorer/linux/<ref>/`: fresh for an hour on branches, for good
+on tags, revalidated by ETag; if GitHub fails, the cached copy is used with a
+warning.
+
+A token is optional but advised: `GITHUB_TOKEN`, else `GH_TOKEN`, else the
+GitHub CLI's (`gh auth login`). Without one GitHub allows 60 requests an hour.
+Reading many files (the ~600 trace headers, `graph`) takes GraphQL, and
+finding a syscall's file takes code search: both need a token. Once cached,
+everything works without one.
+
+A first `graph` reads 1000 to 2400 files, 20 to 40 s; then 1 to 2 s.
+
+## Completion
+
+```sh
+bpf_explorer completions install                 # bash or zsh, from $SHELL
+source <(bpf_explorer completions script zsh)    # or by hand, in ~/.zshrc
+```
+
+Completes the commands, flags and their values, the cached refs, the arches,
+and the hook, tracepoint and syscall names of the ref and arch on the line,
+with their summaries. Names come from the cache only, so TAB never waits for
+GitHub; when a ref is not cached yet, zsh says which command caches it.
+
+## Helpers for Claude Code
+
+[`helpers/`](helpers) teaches Claude Code to use this CLI:
+
+| | |
+|---|---|
+| [`skills/bpf-explorer`](helpers/skills/bpf-explorer/SKILL.md) | browse hooks and tracepoints, check them across kernels and arches, tell whether one is on a syscall's path, and choose the best one for a task, TOCTOU first ([how](helpers/skills/bpf-explorer/references/choosing-hooks.md), [commands and JSON](helpers/skills/bpf-explorer/references/cli.md)) |
+| [`agents/bpf-hook-advisor`](helpers/agents/bpf-hook-advisor.md) | given a task ("block exec from /tmp"), recommends the attach point with the evidence: path, TOCTOU, availability |
+| [`agents/bpf-attach-auditor`](helpers/agents/bpf-attach-auditor.md) | audits the `SEC()` attach points of a BPF project against its target kernels: missing hooks, changed prototypes, decisions on user memory |
+
+To use them, link them where Claude Code looks:
+
+```sh
+ln -s "$PWD/helpers/skills/bpf-explorer" ~/.claude/skills/
+ln -s "$PWD"/helpers/agents/*.md ~/.claude/agents/
+```
+
+They expect `bpf_explorer` on the PATH (`cargo install --path .`) or a release
+build in this repository.
+
+## Exit codes
+
+| Code | |
+|---|---|
+| 0 | done |
+| 1 | error (cache, file, unexpected kernel source layout) |
+| 2 | invalid usage |
+| 3 | not found: no such hook, tracepoint, syscall, ref or file at that ref; with `graph --hook`, no such hook on the path |
+| 4 | GitHub unreachable, rate limited, a token needed or an unexpected response |
+
+## Build
+
+```sh
+cargo build --release
+```
+
+Rust 2024. Few dependencies: clap and clap_complete, anstream/anstyle,
+serde/serde_json, tracing, ureq (blocking, rustls) and dirs; no async runtime.

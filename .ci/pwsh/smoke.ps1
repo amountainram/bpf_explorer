@@ -6,19 +6,19 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-function Group([string] $Name) {
+function Open-Group([string] $Name) {
     if ($env:GITHUB_ACTIONS) { "::group::$Name" } else { "==> $Name" }
 }
-function EndGroup { if ($env:GITHUB_ACTIONS) { '::endgroup::' } }
+function Close-Group { if ($env:GITHUB_ACTIONS) { '::endgroup::' } }
 function Fail([string] $Message) {
     [Console]::Error.WriteLine("error: $Message")
     exit 1
 }
 
-Group 'build'
+Open-Group 'build'
 cargo build --locked --release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-EndGroup
+Close-Group
 
 $bin = Resolve-Path 'target/release/bpf_explorer.exe'
 $out = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
@@ -32,8 +32,9 @@ $stdout = Join-Path $out 'stdout'
 $stderr = Join-Path $out 'stderr'
 
 # Expect <code> <empty|data> <args...>: runs the binary, checks its exit code
-# and stdout, and that a failure says `error:` on stderr
-function Expect([int] $Code, [string] $Stdout, [string[]] $Arguments) {
+# and stdout, and that a failure says `error:` on stderr. PowerShell's names
+# ignore case: a parameter named like $stdout would hide the script's path
+function Expect([int] $Code, [string] $Want, [string[]] $Arguments) {
     $quoted = $Arguments | ForEach-Object { if ($_ -eq '') { '""' } else { $_ } }
     $process = Start-Process -FilePath $bin -ArgumentList $quoted -NoNewWindow -Wait -PassThru `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr
@@ -43,8 +44,8 @@ function Expect([int] $Code, [string] $Stdout, [string[]] $Arguments) {
         Fail "${what}: exit $($process.ExitCode), expected $Code"
     }
     $size = (Get-Item $stdout).Length
-    if ($Stdout -eq 'empty' -and $size -ne 0) { Fail "${what}: stdout is not empty" }
-    if ($Stdout -eq 'data' -and $size -eq 0) { Fail "${what}: nothing on stdout" }
+    if ($Want -eq 'empty' -and $size -ne 0) { Fail "${what}: stdout is not empty" }
+    if ($Want -eq 'data' -and $size -eq 0) { Fail "${what}: nothing on stdout" }
     if ($Code -ne 0 -and -not (Select-String -Path $stderr -Pattern '^error:' -Quiet)) {
         Fail "${what}: no error: on stderr"
     }
@@ -54,7 +55,7 @@ function Has([string] $Pattern, [string] $Why) {
 }
 
 try {
-    Group 'commands'
+    Open-Group 'commands'
     Expect 0 data @('--help')
     Expect 0 data @('--version')
     $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
@@ -64,16 +65,16 @@ try {
     Expect 0 data @('doc', 'ls', '-o', 'json')
     Has '"name": "lsm"' 'doc ls -o json: no lsm type'
     Expect 0 data @('-q', 'doc', 'ls', 'lsm', '-o', 'markdown')
-    EndGroup
+    Close-Group
 
-    Group 'usage errors'
+    Open-Group 'usage errors'
     Expect 2 empty @('doc', 'lsm')
     Expect 2 empty @('-o', 'svg', 'doc', 'ls')
     Expect 2 empty @('doc', 'ls', '-d')
     Expect 2 empty @('completions', 'script', 'fish')
-    EndGroup
+    Close-Group
 
-    Group 'completion'
+    Open-Group 'completion'
     Expect 0 data @('completions', 'script', 'bash')
     Has 'complete .*bpf_explorer' 'bash script: no complete line'
     Expect 0 data @('completions', 'script', 'zsh')
@@ -83,9 +84,9 @@ try {
     # nothing cached: a message, no GitHub
     Expect 0 data @('completions', 'complete', '--index', '3', '--', 'bpf_explorer', 'doc', 'lsm', '')
     Has '^#no LSM hooks cached' 'doc lsm <TAB>: no message'
-    EndGroup
+    Close-Group
 
-    Group 'linkage'
+    Open-Group 'linkage'
     $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
     $dumpbin = & $vswhere -latest -products '*' -find 'VC/Tools/MSVC/**/bin/Hostx64/x64/dumpbin.exe' |
         Select-Object -First 1
@@ -102,7 +103,7 @@ try {
     }
     if ($unexpected) { Fail "needs non-system or debug DLLs: $($unexpected -join ' ')" }
     "${bin}: linkage ok"
-    EndGroup
+    Close-Group
 } finally {
     Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
 }
